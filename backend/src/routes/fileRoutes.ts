@@ -44,7 +44,7 @@ const router = express.Router();
 
 router.post("/upload", verifyJWT, upload.array("file"), uploadFiles);
 router.get("/get-user-images", verifyJWT, viewFiles);
-router.get("/:id/transform", transformImage);
+router.get("/:id/transform", transformLimiter, transformImage);
 router.get("/:id", verifyJWT, viewFile);
 router.delete("/:id", verifyJWT, deleteImage);
 
