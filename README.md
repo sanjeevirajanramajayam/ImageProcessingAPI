@@ -39,7 +39,7 @@ flowchart TD
     Client(["🌐 Client / Browser / App"])
 
     subgraph AppServer ["Express 5 Backend (:4000)"]
-        Router["API Router & Rate Limiter"]
+        Router["API Router"]
         AuthMiddleware["JWT Authentication"]
         Controller["File & Transformation Controller"]
         SharpEngine["Sharp Processing Engine"]
@@ -47,7 +47,7 @@ flowchart TD
     end
 
     subgraph CachingAndDB ["Data & Cache Layer"]
-        Redis[("⚡ Redis Cache (:6379)\n- Signed URL Cache\n- Gallery Versioning\n- Rate Limit Store")]
+        Redis[("⚡ Redis Cache (:6379)\n- Signed URL Cache\n- Gallery Versioning")]
         DB[("🗄️ MariaDB / MySQL (:3306)\nPrisma ORM")]
     end
 
@@ -55,7 +55,7 @@ flowchart TD
         S3Storage[("📦 AWS S3 / MinIO\n- Original Images\n- SHA-256 Cached Variants")]
     end
 
-    Client -->|"1. GET /api/file/:id/transform?w=800&format=webp"| Router
+    Client -->|"1. GET /image/:id/transform?w=800&format=webp"| Router
     Router --> Controller
     
     Controller -->|"2. Check Redis URL Cache"| Redis
@@ -80,7 +80,7 @@ flowchart TD
 - **Runtime**: Node.js with TypeScript & `tsx`
 - **Framework**: Express 5
 - **Image Processing**: Sharp (libvips), Python 3 (`rembg` for background removal)
-- **Database & ORM**: MariaDB / MySQL / PostgreSQL with Prisma ORM
+- **Database & ORM**: MariaDB / MySQL with Prisma ORM (`@prisma/adapter-mariadb`)
 - **Object Storage**: AWS S3 SDK (`@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`) / MinIO
 - **Cache & Performance**: Redis (`redis` v5 client)
 - **Security & Validation**: JSON Web Tokens (`jsonwebtoken`), `bcrypt`, `helmet`, `cors`, `cookie-parser`, `express-rate-limit`, `multer`
@@ -91,7 +91,7 @@ flowchart TD
 - **Bundler**: Parcel
 - **Styling**: Tailwind CSS v4
 - **Routing**: React Router DOM v6
-- **UI Components**: `react-easy-crop`, Axios, Lucide-style interactive controls
+- **UI Components**: `react-easy-crop`, Axios
 
 ---
 
@@ -106,7 +106,7 @@ cd ImageProcessingAPI
 ```
 
 ### 2. Configure Environment Files
-Copy the example environment files:
+Copy the example environment files and set your secrets (`JWT_ACCESS_TOKEN`, `JWT_REFRESH_TOKEN`, and `BUCKET_NAME` in `backend/.env`):
 ```bash
 cp .env-example .env
 cp backend/.env-example backend/.env
@@ -116,6 +116,7 @@ cp backend/.env-example backend/.env
 ```bash
 docker compose up --build
 ```
+> **Note:** On first startup with MinIO, open the MinIO Console and create the bucket matching `BUCKET_NAME` in `backend/.env` (default in `.env-example`: `z-image-processing-storage`).
 
 ### 4. Access Services
 - 🌐 **Web Dashboard**: [http://localhost:1234](http://localhost:1234)
@@ -123,7 +124,7 @@ docker compose up --build
 - 🗄️ **MinIO Console**: [http://localhost:9001](http://localhost:9001) *(User: `admin`, Password: `password`)*
 - 📦 **MinIO S3 API**: [http://localhost:9000](http://localhost:9000)
 - ⚡ **Redis**: `localhost:6379`
-- 🗃️ **MariaDB**: `localhost:3307`
+- 🗃️ **MariaDB**: `localhost:3307` *(mapped from container port `3306`)*
 
 ---
 
@@ -132,8 +133,8 @@ docker compose up --build
 If you prefer running services natively outside Docker:
 
 ### Prerequisites
-- **Node.js**: v18+
-- **Python**: 3.9+ (with `pip install rembg onnxruntime pillow` for background removal)
+- **Node.js**: v18+ (CI uses Node 20; Dockerfiles use Node 22)
+- **Python**: 3.9+ (with `pip install -r backend/scripts/requirements.txt` for `rembg`, `pillow`, `onnxruntime`)
 - **Redis Server** running on `localhost:6379`
 - **MySQL / MariaDB** running on `localhost:3306`
 - **MinIO** or an **AWS S3** bucket
@@ -141,6 +142,7 @@ If you prefer running services natively outside Docker:
 ### 1. Backend Setup
 ```bash
 cd backend
+cp .env-example .env
 npm install
 
 # Push database schema & generate Prisma client
@@ -165,22 +167,22 @@ Open [http://localhost:1234](http://localhost:1234) in your browser.
 
 ## 📖 API Documentation
 
-### 🔐 Authentication Endpoints (`/api/user`)
+### 🔐 Authentication & Users (`/`)
 
 | Method | Endpoint | Description | Auth Required |
 | :--- | :--- | :--- | :---: |
-| `POST` | `/api/user/register` | Register a new user (`name`, `email`, `password`) | No |
-| `POST` | `/api/user/login` | Authenticate user & issue JWT + Refresh cookie | No |
-| `GET` | `/api/user/logout` | Clear refresh token cookie & session | No |
-| `GET` | `/api/user/users` | List registered users | Yes (JWT) |
-| `GET` | `/api/refresh` | Issue a new access token via refresh token | No (Cookie) |
+| `POST` | `/register` | Register a new user (`username`, `email`, `password`) | No |
+| `POST` | `/login` | Authenticate user (`email`, `password`) & issue JWT + `jwt` cookie | No |
+| `GET` | `/logout` | Clear refresh token cookie & session | No (Cookie) |
+| `GET` | `/refresh` | Issue a new access token via `jwt` refresh cookie | No (Cookie) |
+| `GET` | `/users` | List registered users | Yes (JWT) |
 
 ---
 
-### 🖼️ Image Management & Transformations (`/api/file`)
+### 🖼️ Image Management & Transformations (`/image`)
 
 #### 1. Upload Images
-- **`POST /api/file/upload`** (Multipart Form-Data)
+- **`POST /image/upload`** (`multipart/form-data`)
 - **Headers**: `Authorization: Bearer <JWT_TOKEN>`
 - **Body**: `file`: `[File, File, ...]` (Multi-file upload supported)
 - **Response**:
@@ -198,7 +200,7 @@ Open [http://localhost:1234](http://localhost:1234) in your browser.
 ```
 
 #### 2. Get User Images (Paginated)
-- **`GET /api/file/get-user-images?page=1&limit=12`**
+- **`GET /image/get-user-images?page=1&limit=12`** *(max `limit=48`)*
 - **Headers**: `Authorization: Bearer <JWT_TOKEN>`
 - **Response**:
 ```json
@@ -208,7 +210,7 @@ Open [http://localhost:1234](http://localhost:1234) in your browser.
       "id": 1,
       "image_id": "image/4a2b9f8e12c...",
       "user_id": 1,
-      "url": "http://localhost:9000/my-bucket/image/4a2b9f8e12c...?X-Amz-Signature=..."
+      "url": "http://localhost:9000/z-image-processing-storage/image/4a2b9f8e12c...?X-Amz-Signature=..."
     }
   ],
   "pagination": {
@@ -223,8 +225,8 @@ Open [http://localhost:1234](http://localhost:1234) in your browser.
 ```
 
 #### 3. Transform Image (On-the-Fly)
-- **`GET /api/file/:id/transform?[query_params]`**
-- **Behavior**: Returns a `302 Found` redirecting directly to the cached pre-signed S3/MinIO URL.
+- **`GET /image/:id/transform?[query_params]`** *(Public — no JWT required)*
+- **Behavior**: Returns a `302` redirect directly to the cached pre-signed S3/MinIO URL.
 
 #### Query Parameters:
 
@@ -232,10 +234,10 @@ Open [http://localhost:1234](http://localhost:1234) in your browser.
 | :--- | :--- | :--- | :--- |
 | `w` | `number` | `w=800` | Target width in pixels (aspect ratio maintained if `h` omitted) |
 | `h` | `number` | `h=600` | Target height in pixels |
-| `crop_w` | `number` | `crop_w=400` | Crop region width |
-| `crop_h` | `number` | `crop_h=400` | Crop region height |
-| `crop_x` | `number` | `crop_x=50` | Crop coordinate X (left offset) |
-| `crop_y` | `number` | `crop_y=50` | Crop coordinate Y (top offset) |
+| `crop_w` | `number` | `crop_w=400` | Crop region width (requires `crop_h`) |
+| `crop_h` | `number` | `crop_h=400` | Crop region height (requires `crop_w`) |
+| `crop_x` | `number` | `crop_x=50` | Crop coordinate X (left offset, defaults to `0`) |
+| `crop_y` | `number` | `crop_y=50` | Crop coordinate Y (top offset, defaults to `0`) |
 | `rotate` | `number` | `rotate=90` | Rotation angle in degrees (e.g. 90, 180, 270) |
 | `format` | `string` | `format=webp` | Output format: `jpeg`, `jpg`, `png`, or `webp` |
 | `gray` | `boolean` | `gray=true` | Convert image to grayscale |
@@ -244,63 +246,93 @@ Open [http://localhost:1234](http://localhost:1234) in your browser.
 
 #### Example Transformation URL:
 ```http
-GET /api/file/42/transform?w=600&h=600&crop_w=400&crop_h=400&crop_x=100&crop_y=100&rotate=90&format=webp&sepia=true
+GET /image/42/transform?w=600&h=600&crop_w=400&crop_h=400&crop_x=100&crop_y=100&rotate=90&format=webp&sepia=true
 ```
 
 #### 4. Get Single Image
-- **`GET /api/file/:id`**
-- Returns the pre-signed URL and metadata for a specific image.
+- **`GET /image/:id`**
+- **Headers**: `Authorization: Bearer <JWT_TOKEN>`
+- **Response**: `{ "image_id": "image/...", "url": "..." }`
 
 #### 5. Delete Image
-- **`DELETE /api/file/:id`**
-- Deletes the original image from S3, clears database references, and invalidates the user's gallery cache version in Redis.
+- **`DELETE /image/:id`**
+- **Headers**: `Authorization: Bearer <JWT_TOKEN>`
+- Deletes the original image from S3, clears database references (`imageVersion` and `images`), and increments the user's gallery cache version in Redis.
+
+---
+
+### ⚙️ System Endpoints (`/system`)
+
+| Method | Endpoint | Description | Auth Required |
+| :--- | :--- | :--- | :---: |
+| `GET` | `/system/health` | Check database connectivity (`status`, `timestamp`, `uptime`) | No |
+| `GET` | `/system/stats` | Get authenticated user info and image/transformation counts | Yes (JWT) |
 
 ---
 
 ## ⚙️ Environment Variables
 
+### Root (`.env` — used by `docker-compose.yaml`)
+```env
+DB_USER=root
+DB_PASSWORD=1234
+DB_NAME=imageprocessing
+```
+
 ### Backend (`backend/.env`)
 
 ```env
 # Server
-PORT=4000
 NODE_ENV=development
+PORT=4000
+CORS_ORIGIN=http://localhost:1234
 
 # Database
-DATABASE_URL=mysql://root:1234@localhost:3307/imageprocessing
+DB_HOST=localhost
+DB_PORT=3306
+DB_USER=root
+DB_PASSWORD=1234
+DB_NAME=imageprocessing
+DATABASE_URL="mysql://root:1234@localhost:3306/imageprocessing"
 
 # Redis Cache
-REDIS_URL=redis://localhost:6379
+REDIS_URL="redis://localhost:6379"
 
 # Object Storage (AWS S3 / MinIO)
-BUCKET_NAME=imageprocessing
-BUCKET_REGION=us-east-1
-S3_ENDPOINT=http://localhost:9000
-PUBLIC_S3_ENDPOINT=http://localhost:9000
-ACCESS_KEY_ID=admin
-SECRET_ACCESS_KEY=password
+BUCKET_NAME="z-image-processing-storage"
+BUCKET_REGION="eu-north-1"
+ACCESS_KEY="access-key"
+SECRET_ACCESS_KEY="secret-key"
+
+# Leave S3_ENDPOINT blank for AWS S3. Set to custom URL (e.g. MinIO) for local/custom storage.
+S3_ENDPOINT=""
+PUBLIC_S3_ENDPOINT=""
+MINIO_ACCESS_KEY="admin"
+MINIO_SECRET_KEY="password"
+MINIO_REGION="us-east-1"
 
 # JWT Secrets
-ACCESS_TOKEN_SECRET=your_super_secret_access_token_key_here
-REFRESH_TOKEN_SECRET=your_super_secret_refresh_token_key_here
+JWT_ACCESS_TOKEN="your-own-access-token"
+JWT_REFRESH_TOKEN="your-own-refresh-token"
 ```
 
 ---
 
 ## 🧪 Testing
 
-The backend includes test coverage using **Vitest** and **Supertest** with containerized testing services.
+The backend includes an integration test suite using **Vitest** and **Supertest** with containerized testing services (`mariadb:10.6` on port `3307` and `redis:7-alpine` on port `6379`).
 
 ```bash
 cd backend
+cp .env.test.example .env.test
 npm test
 ```
 This automated command:
-1. Spins up an isolated testing Docker Compose stack (`testingDocker.yaml`) on separate ports.
-2. Waits for TCP readiness on database and Redis.
-3. Applies Prisma migrations to the test database.
-4. Executes the Vitest test suite.
-5. Tears down the test containers cleanly upon completion.
+1. Spins up an isolated testing Docker Compose stack (`testingDocker.yaml`).
+2. Waits for TCP readiness on MariaDB (`3307`) and Redis (`6379`).
+3. Applies the Prisma schema and generates the Prisma client using `.env.test`.
+4. Executes the Vitest test suite (`auth`, `register`, `upload`).
+5. Tears down the test containers upon completion.
 
 ---
 
