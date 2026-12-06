@@ -31,4 +31,31 @@ describe("Test login and authentication system", () => {
     const accessToken = res.body.accessToken;
     expect(accessToken).toBeDefined();
   });
+
+  it("should not leak password or refreshToken on GET /users", async () => {
+    await request(app).post("/register").send({
+      username: "Sanjeevi Rajan Ramajayam",
+      email: "sanjeevi@gmail.com",
+      password: "testA1234!",
+    });
+
+    const loginRes = await request(app).post("/login").send({
+      email: "sanjeevi@gmail.com",
+      password: "testA1234!",
+    });
+
+    const usersRes = await request(app)
+      .get("/users")
+      .set("Authorization", `Bearer ${loginRes.body.accessToken}`);
+
+    expect(usersRes.statusCode).toBe(200);
+    expect(Array.isArray(usersRes.body)).toBe(true);
+    expect(usersRes.body).toHaveLength(1);
+    expect(usersRes.body[0]).toMatchObject({
+      name: "Sanjeevi Rajan Ramajayam",
+      email: "sanjeevi@gmail.com",
+    });
+    expect(usersRes.body[0]).not.toHaveProperty("password");
+    expect(usersRes.body[0]).not.toHaveProperty("refreshToken");
+  });
 });

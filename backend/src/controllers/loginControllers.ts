@@ -57,7 +57,13 @@ export const registerUser = async (req: Request, res: Response) => {
 };
 
 export const viewUsers = async (req: Request, res: Response) => {
-  const users = await prisma.user.findMany();
+  const users = await prisma.user.findMany({
+    select: {
+      id: true,
+      name: true,
+      email: true,
+    },
+  });
 
   return res.status(200).json(users);
 };
