@@ -27,8 +27,11 @@ const parsePositiveInt = (value: unknown, fallback: number) => {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 };
 
+const ALLOWED_IMAGE_FORMATS = new Set(["jpeg", "png", "webp", "gif"]);
+
 export const uploadFiles = async (req: Request, res: Response) => {
-  if (!req.files) {
+  const files = req.files as Express.Multer.File[] | undefined;
+  if (!files || files.length === 0) {
     return sendError(res, 400, "NO_FILES", "No files were provided");
   }
 
@@ -40,28 +43,51 @@ export const uploadFiles = async (req: Request, res: Response) => {
     return sendError(res, 404, "USER_NOT_FOUND", "User not found");
   }
 
-  await redisClient.incr(`userImagesVersion:${foundUser.id}`);
+  let validatedFiles: { file: Express.Multer.File; format: string }[];
+  try {
+    validatedFiles = await Promise.all(
+      files.map(async (file) => {
+        if (!file.buffer || file.buffer.length === 0) {
+          throw new Error("Empty image file");
+        }
+        const metadata = await sharp(file.buffer).metadata();
+        if (!metadata.format || !ALLOWED_IMAGE_FORMATS.has(metadata.format)) {
+          throw new Error(`Unsupported image format: ${metadata.format ?? "unknown"}`);
+        }
+        return { file, format: metadata.format };
+      }),
+    );
+  } catch (err) {
+    logError("Upload validation", err);
+    return sendError(
+      res,
+      400,
+      "INVALID_IMAGE",
+      "One or more uploaded files are not valid JPEG, PNG, WEBP, or GIF images",
+    );
+  }
 
   const uploadedFiles = await Promise.all(
-    (req.files as Express.Multer.File[]).map(async (file: Express.Multer.File) => {
+    validatedFiles.map(async ({ file, format }) => {
       const ImageId = `image/${getRandomImageName()}`;
 
       const params = {
         Bucket: bucketName,
         Key: ImageId,
-        Body: file?.buffer,
+        Body: file.buffer,
+        ContentType: `image/${format}`,
       };
 
       const command = new PutObjectCommand(params);
+      await s3.send(command);
 
-      const image = await prisma.images.create({
+      return prisma.images.create({
         data: { image_id: ImageId, user_id: foundUser.id },
       });
-
-      await s3.send(command);
-      return image;
     }),
   );
+
+  await redisClient.incr(`userImagesVersion:${foundUser.id}`);
 
   return res.status(200).json({
     uploadedFiles,
