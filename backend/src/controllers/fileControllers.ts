@@ -165,9 +165,9 @@ export const viewFiles = async (req: Request, res: Response) => {
 };
 
 export const viewFile = async (req: Request, res: Response) => {
-  let image_id = Number(req.params.id);
+  const image_id = Number(req.params.id);
 
-  if (isNaN(image_id)) {
+  if (!Number.isInteger(image_id) || image_id <= 0) {
     return sendError(res, 400, "INVALID_IMAGE_ID", "Invalid image ID format");
   }
   const foundUser = await prisma.user.findFirst({
@@ -178,14 +178,15 @@ export const viewFile = async (req: Request, res: Response) => {
     return sendError(res, 404, "USER_NOT_FOUND", "User not found");
   }
 
-  const cachedImage = await redisClient.get(image_id.toString());
+  const cacheKey = `userImage:${foundUser.id}:${image_id}`;
+  const cachedImage = await redisClient.get(cacheKey);
 
   if (cachedImage) {
     return res.status(200).json(JSON.parse(cachedImage));
   }
 
   const image = await prisma.images.findFirst({
-    where: { id: image_id, user_id: req.user!.id },
+    where: { id: image_id, user_id: foundUser.id },
   });
 
   if (image) {
@@ -198,9 +199,11 @@ export const viewFile = async (req: Request, res: Response) => {
     const command = new GetObjectCommand(getObjectParams);
     const url = await getSignedUrl(publicS3, command, { expiresIn: 3600 });
 
+    // Expire cache before the 3600s pre-signed URL expires
     await redisClient.set(
-      image_id.toString(),
+      cacheKey,
       JSON.stringify({ image_id: image.image_id, url: url }),
+      { EX: 900 },
     );
 
     return res.status(200).json({ image_id: image.image_id, url: url });
@@ -380,6 +383,7 @@ export const deleteImage = async (req: Request, res: Response) => {
       where: { id: imageId },
     });
 
+    await redisClient.del(`userImage:${foundUser.id}:${imageId}`);
     await redisClient.incr(`userImagesVersion:${foundUser.id}`);
 
     return res.status(200).json({ message: "Image deleted successfully" });
