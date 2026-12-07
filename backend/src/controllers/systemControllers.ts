@@ -45,15 +45,10 @@ export const getUserStats = async (req: Request, res: Response) => {
       where: { user_id: req.user.id },
     });
 
-    const totalVersions = await prisma.imageVersion.count({
-      where: { originalImage: { user_id: req.user.id } },
-    });
-
     return res.status(200).json({
       user: foundUser,
       stats: {
         totalImages,
-        totalTransformations: totalVersions,
       },
       timestamp: new Date().toISOString(),
     });

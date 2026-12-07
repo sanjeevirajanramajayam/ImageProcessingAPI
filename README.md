@@ -116,7 +116,7 @@ cp backend/.env-example backend/.env
 ```bash
 docker compose up --build
 ```
-> **Note:** On first startup with MinIO, open the MinIO Console and create the bucket matching `BUCKET_NAME` in `backend/.env` (default in `.env-example`: `z-image-processing-storage`).
+> **Note:** When `S3_ENDPOINT` is configured (MinIO), the backend automatically creates the `BUCKET_NAME` bucket on startup (and before upload) if it does not exist yet.
 
 ### 4. Access Services
 - 🌐 **Web Dashboard**: [http://localhost:1234](http://localhost:1234)
@@ -257,7 +257,7 @@ GET /image/42/transform?w=600&h=600&crop_w=400&crop_h=400&crop_x=100&crop_y=100&
 #### 5. Delete Image
 - **`DELETE /image/:id`**
 - **Headers**: `Authorization: Bearer <JWT_TOKEN>`
-- Deletes the original image from S3, clears database references (`imageVersion` and `images`), and increments the user's gallery cache version in Redis.
+- Deletes the original image and all cached variants from S3, removes the `images` database record, and clears/invalidates related Redis caches.
 
 ---
 
@@ -266,7 +266,7 @@ GET /image/42/transform?w=600&h=600&crop_w=400&crop_h=400&crop_x=100&crop_y=100&
 | Method | Endpoint | Description | Auth Required |
 | :--- | :--- | :--- | :---: |
 | `GET` | `/system/health` | Check database connectivity (`status`, `timestamp`, `uptime`) | No |
-| `GET` | `/system/stats` | Get authenticated user info and image/transformation counts | Yes (JWT) |
+| `GET` | `/system/stats` | Get authenticated user info and total image count | Yes (JWT) |
 
 ---
 

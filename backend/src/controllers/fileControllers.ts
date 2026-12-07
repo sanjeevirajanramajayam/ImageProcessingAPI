@@ -1,9 +1,11 @@
-import s3, { publicS3 } from "../config/s3Client";
+import s3, { publicS3, ensureBucketExists } from "../config/s3Client";
 import { prisma } from "../lib/prisma";
 import {
   getRandomImageName,
   applyTransformations,
   generateHash,
+  MAX_IMAGE_DIMENSION,
+  TransformValidationError,
 } from "../utils/utils";
 import { sendError, logError } from "../utils/errorHandler";
 import {
@@ -11,6 +13,8 @@ import {
   GetObjectCommand,
   HeadObjectCommand,
   DeleteObjectCommand,
+  ListObjectsV2Command,
+  DeleteObjectsCommand,
 } from "@aws-sdk/client-s3";
 import { Request, Response } from "express";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -66,6 +70,12 @@ export const uploadFiles = async (req: Request, res: Response) => {
       "One or more uploaded files are not valid JPEG, PNG, WEBP, or GIF images",
     );
   }
+
+  // [WHY]: If MinIO started after the server or a fresh volume has no bucket yet, ensure BUCKET_NAME
+  //        exists before PutObjectCommand runs (fast O(1) no-op once verified or when using AWS S3).
+  // [HOW]: Call deduplicated `ensureBucketExists()` prior to dispatching S3 PutObjectCommands.
+  // [INVARIANTS/WHEN]: Bucket exists before any upload writes are attempted when S3_ENDPOINT is set.
+  await ensureBucketExists();
 
   const uploadedFiles = await Promise.all(
     validatedFiles.map(async ({ file, format }) => {
@@ -228,6 +238,85 @@ export const transformImage = async (req: Request, res: Response) => {
       remove_bg,
     } = req.query;
 
+    const parsedW = w !== undefined ? Number(w) : undefined;
+    const parsedH = h !== undefined ? Number(h) : undefined;
+
+    // [WHY]: Reject oversized or non-integer resize dimensions before touching Redis, S3, or Sharp
+    //        to prevent memory exhaustion (OOM DoS) and avoid caching invalid parameter keys.
+    // [HOW]: Validate optional `w` and `h` against [1, MAX_IMAGE_DIMENSION] upfront.
+    // [INVARIANTS/WHEN]: Any provided resize dimension is an integer in [1, 4096].
+    if (
+      (parsedW !== undefined &&
+        (!Number.isInteger(parsedW) || parsedW < 1 || parsedW > MAX_IMAGE_DIMENSION)) ||
+      (parsedH !== undefined &&
+        (!Number.isInteger(parsedH) || parsedH < 1 || parsedH > MAX_IMAGE_DIMENSION))
+    ) {
+      return sendError(
+        res,
+        400,
+        "INVALID_DIMENSIONS",
+        `Width and height must be integers between 1 and ${MAX_IMAGE_DIMENSION}`,
+      );
+    }
+
+    // [WHY]: Validate crop, rotate, and format syntax early so malformed queries return 400
+    //        instead of throwing in Sharp or polluting S3/Redis cache keys.
+    // [HOW]: Check positive integer crop width/height, non-negative integer x/y, finite rotate,
+    //        and allowed output format strings.
+    // [INVARIANTS/WHEN]: Partial crop_w without crop_h (or vice versa) or non-integer bounds fail fast with 400.
+    const hasCropParams =
+      crop_w !== undefined ||
+      crop_h !== undefined ||
+      crop_x !== undefined ||
+      crop_y !== undefined;
+    if (hasCropParams) {
+      if (crop_w === undefined || crop_h === undefined) {
+        return sendError(
+          res,
+          400,
+          "INVALID_CROP_DIMENSIONS",
+          "Both crop_w and crop_h are required when cropping",
+        );
+      }
+      const cw = Number(crop_w);
+      const ch = Number(crop_h);
+      const cx = crop_x !== undefined ? Number(crop_x) : 0;
+      const cy = crop_y !== undefined ? Number(crop_y) : 0;
+      if (
+        !Number.isInteger(cw) ||
+        !Number.isInteger(ch) ||
+        !Number.isInteger(cx) ||
+        !Number.isInteger(cy) ||
+        cw <= 0 ||
+        ch <= 0 ||
+        cx < 0 ||
+        cy < 0
+      ) {
+        return sendError(
+          res,
+          400,
+          "INVALID_CROP_DIMENSIONS",
+          "Crop dimensions must be positive integers with non-negative x/y offsets",
+        );
+      }
+    }
+
+    if (rotate !== undefined && !Number.isFinite(Number(rotate))) {
+      return sendError(res, 400, "INVALID_ROTATE", "Rotation angle must be a valid number");
+    }
+
+    if (
+      format !== undefined &&
+      !["jpeg", "jpg", "png", "webp"].includes(String(format).toLowerCase())
+    ) {
+      return sendError(
+        res,
+        400,
+        "INVALID_FORMAT",
+        "Format must be one of: jpeg, jpg, png, webp",
+      );
+    }
+
     const transformations = {
       resize: w || h ? { width: w, height: h } : undefined,
       crop:
@@ -248,14 +337,10 @@ export const transformImage = async (req: Request, res: Response) => {
       remove_bg: remove_bg === "true",
     };
 
-    if (!transformations) {
-      return res.status(400).json({ error: "Invalid query" });
-    }
-
     const imageId = Number(req.params.id);
 
-    if (isNaN(imageId)) {
-      return res.status(400).json({ error: "Invalid imageId" });
+    if (!Number.isInteger(imageId) || imageId <= 0) {
+      return sendError(res, 400, "INVALID_IMAGE_ID", "Invalid imageId");
     }
 
     const requiredImage = await prisma.images.findFirst({
@@ -333,19 +418,123 @@ export const transformImage = async (req: Request, res: Response) => {
 
     return res.redirect(url);
   } catch (err) {
-    console.error("Transform error:", err);
-    return res.status(500).json({
-      error: "Image processing failed",
-    });
+    // [WHY]: Domain validation failures (like crop dimensions exceeding actual image width/height)
+    //        are client errors (HTTP 400), not unexpected server faults (HTTP 500).
+    // [HOW]: Surface TransformValidationError with its 400 statusCode/code; log & return 500 otherwise.
+    // [INVARIANTS/WHEN]: Only unexpected internal/S3/Sharp errors return 500.
+    if (err instanceof TransformValidationError) {
+      return sendError(res, err.statusCode, err.code, err.message);
+    }
+    logError("Transform", err);
+    return sendError(res, 500, "TRANSFORM_FAILED", "Image processing failed");
   }
 };
+
+const S3_DELETE_BATCH_LIMIT = 1000;
+
+/**
+ * Deletes the original S3 object and every transformed variant stored under its prefix.
+ */
+async function deleteImageObjectsFromS3(imageKey: string): Promise<void> {
+  // [WHY]: Transforms are persisted under `image/<id>/cache/<sha256>`, while the original lives at
+  //        `image/<id>`. Deleting only `image/<id>` leaks unbounded transformed blobs in S3/MinIO.
+  //        Crucially, in MinIO's directory-backed storage engine, a leaf object at `image/<id>`
+  //        shadows its child prefix `image/<id>/*` during ListObjectsV2 until the leaf object itself
+  //        is deleted (AWS S3 flat keyspaces list both, whereas MinIO returns 0 children first).
+  // [HOW]: 1) Delete the original leaf key `imageKey` first via DeleteObjectCommand (idempotent).
+  //        2) Paginate ListObjectsV2 under `${imageKey}/` (trailing slash prevents prefix collision).
+  //        3) Batch-delete collected variant keys in chunks of 1000 (AWS S3 DeleteObjects limit).
+  // [INVARIANTS/WHEN]: Runs only after image ownership is verified. Deleting `imageKey` first
+  //                    guarantees variant discovery on both MinIO and AWS S3 across all pages.
+  await s3.send(
+    new DeleteObjectCommand({
+      Bucket: bucketName,
+      Key: imageKey,
+    }),
+  );
+
+  const variantKeys: string[] = [];
+  let continuationToken: string | undefined;
+
+  do {
+    const listResponse = await s3.send(
+      new ListObjectsV2Command({
+        Bucket: bucketName,
+        Prefix: `${imageKey}/`,
+        ContinuationToken: continuationToken,
+      }),
+    );
+
+    if (listResponse.Contents) {
+      for (const item of listResponse.Contents) {
+        if (item.Key) {
+          variantKeys.push(item.Key);
+        }
+      }
+    }
+
+    continuationToken = listResponse.IsTruncated
+      ? listResponse.NextContinuationToken
+      : undefined;
+  } while (continuationToken);
+
+  for (let i = 0; i < variantKeys.length; i += S3_DELETE_BATCH_LIMIT) {
+    const batch = variantKeys.slice(i, i + S3_DELETE_BATCH_LIMIT);
+    const deleteResult = await s3.send(
+      new DeleteObjectsCommand({
+        Bucket: bucketName,
+        Delete: {
+          Objects: batch.map((Key) => ({ Key })),
+          Quiet: true,
+        },
+      }),
+    );
+
+    if (deleteResult.Errors && deleteResult.Errors.length > 0) {
+      logError("S3 batch deletion partial errors", JSON.stringify(deleteResult.Errors));
+    }
+  }
+}
+
+/**
+ * Invalidates per-image, transform-variant, and paginated gallery Redis caches for a deleted image.
+ */
+async function invalidateImageCaches(
+  userId: number,
+  imageId: number,
+  imageKey: string,
+): Promise<void> {
+  // [WHY]: `transformImage` caches signed URLs at `image/<id>/cache/<sha256>` for up to 3600s,
+  //        and `viewFile` caches at `userImage:<userId>:<imageId>` for 900s. Without removing them,
+  //        deleted images remain resolvable via cached redirects/metadata until TTL expiry.
+  // [HOW]: Use cursor-based `SCAN` (`scanIterator`, yielding string[] batches in redis v5) instead
+  //        of O(N) blocking `KEYS` to delete all `${imageKey}/cache/*` entries, delete the
+  //        single-image key, and increment `userImagesVersion:<userId>` to bust gallery pages.
+  // [INVARIANTS/WHEN]: Must execute AFTER the MariaDB record is deleted so concurrent readers
+  //                    cannot re-populate Redis from a still-visible database row.
+  await redisClient.del(`userImage:${userId}:${imageId}`);
+
+  for await (const keys of redisClient.scanIterator({
+    MATCH: `${imageKey}/cache/*`,
+    COUNT: 100,
+  })) {
+    if (keys.length > 0) {
+      await redisClient.del(keys);
+    }
+  }
+
+  await redisClient.incr(`userImagesVersion:${userId}`);
+}
 
 export const deleteImage = async (req: Request, res: Response) => {
   try {
     const imageId = Number(req.params.id);
 
-    if (isNaN(imageId)) {
-      return res.status(400).json({ error: "Invalid imageId" });
+    // [WHY]: Guard against NaN, decimals, or non-positive IDs before touching DB/S3/Redis.
+    // [HOW]: Enforce strict positive integer validation via Number.isInteger.
+    // [INVARIANTS/WHEN]: Downstream queries receive a valid positive integer primary key.
+    if (!Number.isInteger(imageId) || imageId <= 0) {
+      return sendError(res, 400, "INVALID_IMAGE_ID", "Invalid imageId");
     }
 
     const foundUser = await prisma.user.findFirst({
@@ -353,42 +542,43 @@ export const deleteImage = async (req: Request, res: Response) => {
     });
 
     if (!foundUser) {
-      return res.status(404).json({ error: "User not found" });
+      return sendError(res, 404, "USER_NOT_FOUND", "User not found");
     }
 
+    // [WHY]: Ownership scope (`user_id: foundUser.id`) prevents IDOR deletion of another user's asset.
+    // [HOW]: Fetch the image record scoped to both `id` and `user_id` prior to any side effects.
+    // [INVARIANTS/WHEN]: Only the owning user's `image.image_id` prefix is ever passed to S3/Redis cleanup.
     const image = await prisma.images.findFirst({
       where: { id: imageId, user_id: foundUser.id },
     });
 
     if (!image) {
-      return res.status(404).json({ error: "Image not found" });
+      return sendError(res, 404, "IMAGE_NOT_FOUND", "Image not found");
     }
 
     try {
-      const deleteParams = {
-        Bucket: bucketName,
-        Key: image.image_id,
-      };
-      const deleteCommand = new DeleteObjectCommand(deleteParams);
-      await s3.send(deleteCommand);
+      await deleteImageObjectsFromS3(image.image_id);
     } catch (s3Error) {
-      console.error("S3 deletion error:", s3Error);
+      // [WHY]: Keep DB/Redis deletion resilient if S3 is temporarily unreachable or objects were
+      //        already removed manually, avoiding stuck "undeletable" records for the user.
+      // [HOW]: Log the S3 failure with context and proceed to database + cache cleanup.
+      // [INVARIANTS/WHEN]: S3 errors are always surfaced in server logs for operational follow-up.
+      logError("S3 deletion", s3Error);
     }
 
-    await prisma.imageVersion.deleteMany({
-      where: { orig_image_id: imageId },
-    });
-
+    // [WHY]: Delete the database row before invalidating Redis so concurrent readers cannot
+    //        re-populate caches from a still-visible row.
+    // [HOW]: Delete the `Images` record by its primary key.
+    // [INVARIANTS/WHEN]: Runs only after ownership is verified and S3 cleanup has been attempted.
     await prisma.images.delete({
       where: { id: imageId },
     });
 
-    await redisClient.del(`userImage:${foundUser.id}:${imageId}`);
-    await redisClient.incr(`userImagesVersion:${foundUser.id}`);
+    await invalidateImageCaches(foundUser.id, imageId, image.image_id);
 
     return res.status(200).json({ message: "Image deleted successfully" });
   } catch (err) {
-    console.error("Delete error:", err);
-    return res.status(500).json({ error: "Failed to delete image" });
+    logError("Delete", err);
+    return sendError(res, 500, "DELETE_FAILED", "Failed to delete image");
   }
 };

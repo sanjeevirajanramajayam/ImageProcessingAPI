@@ -8,6 +8,20 @@ import os from 'os'
 
 const execFileAsync = promisify(execFile)
 
+export const MAX_IMAGE_DIMENSION = 4096;
+
+export class TransformValidationError extends Error {
+    statusCode: number;
+    code: string;
+
+    constructor(message: string, code = "INVALID_TRANSFORM_PARAMS") {
+        super(message);
+        this.name = "TransformValidationError";
+        this.statusCode = 400;
+        this.code = code;
+    }
+}
+
 export const getRandomImageName = (bytes = 32) => crypto.randomBytes(bytes).toString('hex');
 
 export const applyTransformations = async (imageBuffer: Buffer, transformations: any) => {
@@ -57,11 +71,16 @@ export const applyTransformations = async (imageBuffer: Buffer, transformations:
         const x = Number(crop.x)
         const y = Number(crop.y)
 
+        // [WHY]: Sharp's extract() throws an unhandled libvips error when coordinates exceed
+        //        image dimensions or are non-integers, which previously surfaced as HTTP 500.
+        // [HOW]: Enforce integer bounds against actual metadata dimensions and throw a typed
+        //        TransformValidationError (HTTP 400) when invalid.
+        // [INVARIANTS/WHEN]: Only strictly in-bounds positive integer rectangles reach sharp.extract().
         if (
-            !isNaN(width) &&
-            !isNaN(height) &&
-            !isNaN(x) &&
-            !isNaN(y) &&
+            Number.isInteger(width) &&
+            Number.isInteger(height) &&
+            Number.isInteger(x) &&
+            Number.isInteger(y) &&
             width > 0 &&
             height > 0 &&
             x >= 0 &&
@@ -76,19 +95,33 @@ export const applyTransformations = async (imageBuffer: Buffer, transformations:
                 height
             })
         } else {
-            throw new Error("Invalid crop dimensions")
+            throw new TransformValidationError(
+                `Invalid crop dimensions for image (${imgWidth}x${imgHeight})`,
+                "INVALID_CROP_DIMENSIONS",
+            )
         }
     }
 
     if (resize) {
-        const width = Number(resize.width)
-        const height = Number(resize.height)
+        const width = resize.width !== undefined ? Number(resize.width) : undefined
+        const height = resize.height !== undefined ? Number(resize.height) : undefined
 
-        if (!isNaN(width) || !isNaN(height)) {
-            image = image.resize(
-                !isNaN(width) ? width : undefined,
-                !isNaN(height) ? height : undefined
+        // [WHY]: Unbounded resize dimensions (e.g. w=1000000) cause Sharp/libvips to allocate
+        //        excessive memory and risk OOM DoS on the backend process.
+        // [HOW]: Enforce 1..MAX_IMAGE_DIMENSION (4096px) on provided width/height before resize().
+        // [INVARIANTS/WHEN]: Any defined dimension is a finite integer within [1, 4096].
+        if (
+            (width !== undefined && (!Number.isInteger(width) || width < 1 || width > MAX_IMAGE_DIMENSION)) ||
+            (height !== undefined && (!Number.isInteger(height) || height < 1 || height > MAX_IMAGE_DIMENSION))
+        ) {
+            throw new TransformValidationError(
+                `Resize dimensions must be integers between 1 and ${MAX_IMAGE_DIMENSION}px`,
+                "INVALID_DIMENSIONS",
             )
+        }
+
+        if (width !== undefined || height !== undefined) {
+            image = image.resize(width, height)
         }
     }
 
