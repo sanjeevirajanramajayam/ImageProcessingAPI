@@ -30,6 +30,10 @@ describe("Test login and authentication system", () => {
 
     const accessToken = res.body.accessToken;
     expect(accessToken).toBeDefined();
+
+    const setCookieHeader = res.headers["set-cookie"]?.[0] ?? "";
+    expect(setCookieHeader).toContain("HttpOnly");
+    expect(setCookieHeader).toContain("SameSite=Lax");
   });
 
   it("should not leak password or refreshToken on GET /users", async () => {

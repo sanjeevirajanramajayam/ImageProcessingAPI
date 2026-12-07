@@ -61,4 +61,26 @@ describe("Test the register functinality", () => {
       message: "Email already registered",
     });
   });
+
+  it("should fail on case-insensitive duplicate user emails", async () => {
+    const endpoint = "/register";
+
+    await request(app).post(endpoint).send({
+      username: "Sanjeevi Rajan Ramajayam",
+      email: "sanjeevi@gmail.com",
+      password: "testA1234!",
+    });
+
+    const res = await request(app).post(endpoint).send({
+      username: "Sanjeevi Rajan Ramajayam",
+      email: "Sanjeevi@Gmail.COM",
+      password: "testA1234!",
+    });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({
+      code: "DUPLICATE_EMAIL",
+      message: "Email already registered",
+    });
+  });
 });
