@@ -3,26 +3,64 @@ services:
     build: ./frontend
     container_name: frontend
     ports:
-      - 1234:1234
-  backend:
-    build: ./backend
-    container_name: backend
-    ports:
-      - 4000:4000
-    env_file:
-      - ./backend/.env
+      - "1234:80"
+    depends_on:
+      - backend
+
+  migrate:
+    build:
+      context: ./backend
+      target: deps
+    container_name: prisma-migrate
     environment:
-      NODE_ENV: development
       DB_HOST: db
       DB_PORT: 3306
-      REDIS_URL: redis://redis:6379
-      S3_ENDPOINT: http://minio:9000
-      PUBLIC_S3_ENDPOINT: http://localhost:9000
+      DB_USER: ${DB_USER:-root}
+      DB_PASSWORD: ${DB_PASSWORD:-1234}
+      DB_NAME: ${DB_NAME:-imageprocessing}
       DATABASE_URL: mysql://${DB_USER:-root}:${DB_PASSWORD:-1234}@db:3306/${DB_NAME:-imageprocessing}
     depends_on:
       db:
         condition: service_healthy
-    command: sh -c "npx prisma db push && npm run dev"
+    command: npx prisma db push
+    restart: "no"
+
+  backend:
+    build:
+      context: ./backend
+      target: production
+    container_name: backend
+    ports:
+      - "4000:4000"
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      NODE_ENV: development
+      PORT: 4000
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_USER: ${DB_USER:-root}
+      DB_PASSWORD: ${DB_PASSWORD:-1234}
+      DB_NAME: ${DB_NAME:-imageprocessing}
+      DATABASE_URL: mysql://${DB_USER:-root}:${DB_PASSWORD:-1234}@db:3306/${DB_NAME:-imageprocessing}
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://minio:9000
+      PUBLIC_S3_ENDPOINT: http://localhost:9000
+      BUCKET_NAME: ${BUCKET_NAME:-z-image-processing-storage}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-admin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-password}
+      MINIO_REGION: ${MINIO_REGION:-us-east-1}
+      JWT_ACCESS_TOKEN: ${JWT_ACCESS_TOKEN:-dev-access-secret-change-in-prod}
+      JWT_REFRESH_TOKEN: ${JWT_REFRESH_TOKEN:-dev-refresh-secret-change-in-prod}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      minio:
+        condition: service_started
+      redis:
+        condition: service_started
+
   db:
     image: mariadb:10.6
     container_name: mysql-db
@@ -38,6 +76,7 @@ services:
       - "3307:3306"
     volumes:
       - mysql_vol:/var/lib/mysql
+
   minio:
     image: cgr.dev/chainguard/minio:latest
     container_name: minio
@@ -51,6 +90,7 @@ services:
     volumes:
       - minio_vol:/data
     command: server /data --console-address ":9001"
+
   redis:
     image: redis:8.6.2-alpine
     container_name: redis

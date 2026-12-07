@@ -7,6 +7,7 @@
   "type": "module",
   "scripts": {
     "dev": "npx parcel index.html",
+    "build": "npx parcel build index.html --dist-dir dist",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "dependencies": {

@@ -2,9 +2,12 @@
   "name": "backend",
   "version": "1.0.0",
   "description": "",
-  "main": "server.ts",
+  "main": "dist/server.js",
   "scripts": {
     "dev": "nodemon --exec npx tsx ./src/server.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "prisma generate && tsc --noEmit && esbuild src/server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.js --sourcemap",
+    "start": "node dist/server.js",
     "test": "docker compose -f testingDocker.yaml up -d && npx wait-on tcp:3307 tcp:6379 && dotenv -e .env.test -- prisma db push && dotenv -e .env.test -- prisma generate && dotenv -e .env.test -- vitest run && docker compose -f testingDocker.yaml down"
   },
   "keywords": [],
