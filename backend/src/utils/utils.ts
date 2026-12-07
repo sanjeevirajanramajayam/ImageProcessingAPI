@@ -25,9 +25,7 @@ export class TransformValidationError extends Error {
 export const getRandomImageName = (bytes = 32) => crypto.randomBytes(bytes).toString('hex');
 
 export const applyTransformations = async (imageBuffer: Buffer, transformations: any) => {
-    const metadata = await sharp(imageBuffer).metadata()
-    const imgWidth = metadata.width ?? 0
-    const imgHeight = metadata.height ?? 0
+    const initialMetadata = await sharp(imageBuffer).metadata()
 
     const {
         resize,
@@ -37,6 +35,23 @@ export const applyTransformations = async (imageBuffer: Buffer, transformations:
         filters,
         remove_bg
     } = transformations || {}
+
+    // [WHY]: Applying rotate() first ensures subsequent crop coordinates and AI background
+    //        segmentation operate on the upright image orientation matching the UI preview.
+    //        Materializing an intermediate lossless PNG avoids Sharp/libvips single-pipeline
+    //        extract-before-rotate ordering quirks and prevents double-JPEG compression loss.
+    // [HOW]: If rotate is a non-zero finite angle, rotate `imageBuffer` first and re-read metadata
+    //        so `imgWidth`/`imgHeight` reflect the oriented canvas before crop validation.
+    // [INVARIANTS/WHEN]: `imgWidth` and `imgHeight` always match the oriented dimensions seen by crop.
+    if (rotate !== undefined) {
+        const angle = Number(rotate)
+        if (Number.isFinite(angle) && angle % 360 !== 0) {
+            imageBuffer = await sharp(imageBuffer)
+                .rotate(angle)
+                .png({ compressionLevel: 1 })
+                .toBuffer()
+        }
+    }
 
     if (remove_bg === true) {
         const tmpDir = os.tmpdir()
@@ -69,6 +84,10 @@ export const applyTransformations = async (imageBuffer: Buffer, transformations:
         throw new Error("Invalid image buffer")
     }
 
+    const orientedMetadata = await sharp(imageBuffer).metadata()
+    const imgWidth = orientedMetadata.width ?? 0
+    const imgHeight = orientedMetadata.height ?? 0
+
     let image = sharp(imageBuffer)
 
     if (crop) {
@@ -79,7 +98,7 @@ export const applyTransformations = async (imageBuffer: Buffer, transformations:
 
         // [WHY]: Sharp's extract() throws an unhandled libvips error when coordinates exceed
         //        image dimensions or are non-integers, which previously surfaced as HTTP 500.
-        // [HOW]: Enforce integer bounds against actual metadata dimensions and throw a typed
+        // [HOW]: Enforce integer bounds against oriented metadata dimensions and throw a typed
         //        TransformValidationError (HTTP 400) when invalid.
         // [INVARIANTS/WHEN]: Only strictly in-bounds positive integer rectangles reach sharp.extract().
         if (
@@ -131,13 +150,6 @@ export const applyTransformations = async (imageBuffer: Buffer, transformations:
         }
     }
 
-    if (rotate !== undefined) {
-        const angle = Number(rotate)
-        if (!isNaN(angle)) {
-            image = image.rotate(angle)
-        }
-    }
-
     if (filters?.grayscale === true) {
         image = image.grayscale()
     }
@@ -148,7 +160,7 @@ export const applyTransformations = async (imageBuffer: Buffer, transformations:
             .tint({ r: 112, g: 66, b: 20 })
     }
 
-    let outputFormat = metadata.format || "jpeg"
+    let outputFormat = initialMetadata.format || "jpeg"
 
     if (remove_bg === true && !format) {
         outputFormat = "png"
