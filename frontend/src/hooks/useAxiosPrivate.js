@@ -16,36 +16,47 @@ const useAxiosPrivate = () => {
   useEffect(() => {
     const reqInterceptors = privateAxios.interceptors.request.use(
       (config) => {
-        console.log("ADD ACCESS TOKEN FOR REQUEST")
-        console.log(auth?.accessToken);
-        if (!config.headers["Authorization"]) {
-          config.headers["Authorization"] = `Bearer ${auth?.accessToken}`;
+        if (!config.headers["Authorization"] && auth?.accessToken) {
+          config.headers["Authorization"] = `Bearer ${auth.accessToken}`;
         }
         setLoading(true);
         return config;
       },
       (error) => {
+        setLoading(false);
         return Promise.reject(error);
       },
     );
 
     const resInterceptors = privateAxios.interceptors.response.use(
       (response) => {
-        setLoading(false)
-        return response
+        setLoading(false);
+        return response;
       },
       async (error) => {
-        let prevRequest = error?.config;
-        if (error?.response?.status == 403 && !prevRequest?.sent) {
-          console.log("ACCESS TOKEN EXIPRED")
+        const prevRequest = error?.config;
+        const status = error?.response?.status;
+
+        // [WHY]: verifyJWT returns 401 when the Authorization header is missing/invalid and 403
+        //        when the token is expired. Also, any terminal error must reset `loading` to false
+        //        so the UI is never permanently stuck in a loading state.
+        // [HOW]: Retry once on 401/403 after refreshing the access token; always clear `loading`
+        //        if refresh fails or on any non-retryable error.
+        // [INVARIANTS/WHEN]: `prevRequest.sent` guarantees at most one refresh retry per request.
+        if ((status === 401 || status === 403) && prevRequest && !prevRequest.sent) {
           prevRequest.sent = true;
-          const accessToken = await refresh();
-          prevRequest.headers["Authorization"] = `Bearer ${accessToken}`;
-          console.log(`NEW ACCESS TOKEN ${accessToken}`)
-          setLoading(false)
-          return privateAxios(prevRequest);
+          try {
+            const accessToken = await refresh();
+            prevRequest.headers["Authorization"] = `Bearer ${accessToken}`;
+            return privateAxios(prevRequest);
+          } catch (refreshError) {
+            setLoading(false);
+            return Promise.reject(refreshError);
+          }
         }
-        return Promise.reject(error); // any other error it goes to ui in catch block
+
+        setLoading(false);
+        return Promise.reject(error);
       },
     );
 
