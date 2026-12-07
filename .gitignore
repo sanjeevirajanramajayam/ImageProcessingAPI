@@ -36,3 +36,4 @@ frontend/dist
 frontend/.parcel-cache
 .vscode
 .git.bfg-report
+AUDIT_LOG.md
