@@ -16,8 +16,15 @@ const UploadImage = () => {
 
   const handleDrop = (event) => {
     event.preventDefault();
-    const files = event.dataTransfer.files[0];
-    setFiles(files);
+    if (isUploading) return;
+    // [WHY]: Storing event.dataTransfer.files[0] sets a single File instead of a FileList,
+    //        causing Array.from(files) in handleSubmit to evaluate to [].
+    // [HOW]: Keep the full FileList from dataTransfer.files, matching handleFileChange.
+    // [INVARIANTS/WHEN]: `files` is always a FileList (or null), safe for Array.from(files).
+    const droppedFiles = event.dataTransfer.files;
+    if (droppedFiles && droppedFiles.length > 0) {
+      setFiles(droppedFiles);
+    }
   };
 
   const handleDragOver = (event) => {
@@ -35,16 +42,14 @@ const UploadImage = () => {
   };
 
   const handleSubmit = async () => {
-    if (isUploading) return;
+    if (isUploading || !files || files.length === 0) return;
 
     const formData = new FormData();
-    console.log(fileInputRef.current);
     try {
       setUploading(true);
       const abortController = new AbortController();
       abortRef.current = abortController;
-      console.log(files);
-      Array.from(files).map((file) => {
+      Array.from(files).forEach((file) => {
         formData.append("file", file);
       });
       const res = await axiosPrivate.post("/image/upload", formData, {
