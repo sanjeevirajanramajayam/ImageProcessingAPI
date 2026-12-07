@@ -18,7 +18,10 @@ model User {
   name         String
   email        String   @unique
   password     String
-  refreshToken String?
+  // [WHY]: Prisma's default MySQL String maps to VARCHAR(191), which JWTs with longer emails exceed.
+  // [HOW]: Map refreshToken to TEXT so arbitrarily sized signed refresh tokens persist without truncation.
+  // [INVARIANTS/WHEN]: Holds null when logged out or any valid signed JWT on login.
+  refreshToken String?  @db.Text
   images       Images[]
 }
 
