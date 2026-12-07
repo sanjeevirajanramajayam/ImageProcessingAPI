@@ -3,6 +3,7 @@ import { useParams } from "react-router";
 import { useNavigate } from "react-router-dom";
 import useAxiosPrivate from "../hooks/useAxiosPrivate";
 import axios from "axios";
+import { API_BASE_URL } from "../api/axios";
 import Cropper from "react-easy-crop";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { useToast, ToastContainer } from "../hooks/useToast";
@@ -93,7 +94,7 @@ const TransformImage = () => {
     if (transform.filters.sepia) params.append("sepia", true);
     if (transform.remove_bg) params.append("remove_bg", true);
 
-    const fullUrl = `http://localhost:4000/image/${id}/transform?${params.toString()}`;
+    const fullUrl = `${API_BASE_URL}/image/${id}/transform?${params.toString()}`;
     setBackendURL(fullUrl);
     setTransforming(true);
     showToast("Processing transformation...", "info");
@@ -179,18 +180,22 @@ const TransformImage = () => {
     }
   };
 
-  // Safety timeout: if image is still transforming after 10s, force reset state
+  // [WHY]: AI background removal (`remove_bg`) can take up to 120s on the backend; a flat 10s
+  //        UI timeout prematurely aborts valid rembg requests before the image loads.
+  // [HOW]: Allow 125s when `remove_bg` is enabled and 30s for standard Sharp transforms.
+  // [INVARIANTS/WHEN]: Timeout always exceeds the backend 120s rembg subprocess limit.
   useEffect(() => {
     if (!transforming) return;
 
+    const timeoutMs = transform.remove_bg ? 125000 : 30000;
     const timeoutId = setTimeout(() => {
       console.warn("Transform timeout: Image took too long to load");
       setTransforming(false);
       showToast("⏱️ Transformation took too long. Please try simpler transforms.", "error");
-    }, 10000);
+    }, timeoutMs);
 
     return () => clearTimeout(timeoutId);
-  }, [transforming, showToast]);
+  }, [transforming, transform.remove_bg, showToast]);
 
   return (
     <div className="flex h-full gap-8 p-6">

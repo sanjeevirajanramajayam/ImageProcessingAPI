@@ -29,16 +29,13 @@ function Images() {
 
     async function getUserImages() {
       try {
-        const res = await axiosPrivate.get(
-          "http://localhost:4000/image/get-user-images",
-          {
-            params: {
-              page: pagination.page,
-              limit: pagination.limit,
-            },
-            signal: abortController.signal,
+        const res = await axiosPrivate.get("/image/get-user-images", {
+          params: {
+            page: pagination.page,
+            limit: pagination.limit,
           },
-        );
+          signal: abortController.signal,
+        });
         console.log(res.data);
         isMounted && setImages(res.data.userImages);
         isMounted &&

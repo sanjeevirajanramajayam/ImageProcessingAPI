@@ -4,6 +4,7 @@ import { NavLink, useNavigate } from "react-router-dom";
 import loadContext from "../context/LoadingContext";
 import { useToast, ToastContainer } from "../hooks/useToast";
 import { validateEmail } from "../utils/validation";
+import { API_BASE_URL } from "../api/axios";
 
 function Login() {
   const [loginPayload, setLoginPayload] = useState({ email: "", password: "" });
@@ -32,7 +33,7 @@ function Login() {
     }
 
     try {
-      let res = await fetch("http://localhost:4000/login", {
+      let res = await fetch(`${API_BASE_URL}/login`, {
         method: "POST",
         credentials: "include",
         headers: {

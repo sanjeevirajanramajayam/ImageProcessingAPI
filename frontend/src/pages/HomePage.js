@@ -17,15 +17,12 @@ const HomePage = () => {
     const fetchDashboard = async () => {
       try {
         setLoading(true);
-        const res = await axiosPrivate.get(
-          "http://localhost:4000/image/get-user-images",
-          {
-            params: {
-              page: 1,
-              limit: 6,
-            },
+        const res = await axiosPrivate.get("/image/get-user-images", {
+          params: {
+            page: 1,
+            limit: 6,
           },
-        );
+        });
 
         const { userImages, pagination } = res.data;
         setStats({ totalImages: pagination.totalImages });
