@@ -40,13 +40,19 @@ export const applyTransformations = async (imageBuffer: Buffer, transformations:
 
     if (remove_bg === true) {
         const tmpDir = os.tmpdir()
-        const tmpInput = path.join(tmpDir, `rembg_in_${Date.now()}.png`)
-        const tmpOutput = path.join(tmpDir, `rembg_out_${Date.now()}.png`)
+        // [WHY]: Using Date.now() for temp filenames collides when two remove_bg requests arrive
+        //        within the same millisecond, corrupting or overwriting each other's image buffers.
+        // [HOW]: Generate a CSPRNG UUID v4 via crypto.randomUUID() per invocation for input/output paths.
+        // [INVARIANTS/WHEN]: Each concurrent rembg subprocess owns isolated temp files, unlinked in finally.
+        const jobId = crypto.randomUUID()
+        const tmpInput = path.join(tmpDir, `rembg_in_${jobId}.png`)
+        const tmpOutput = path.join(tmpDir, `rembg_out_${jobId}.png`)
         try {
             await fs.promises.writeFile(tmpInput, imageBuffer)
 
             const scriptPath = path.resolve(process.cwd(), 'scripts/remove_bg.py')
-            await execFileAsync('python', [scriptPath, tmpInput, tmpOutput], {
+            const pythonBin = process.env.PYTHON_BIN || 'python'
+            await execFileAsync(pythonBin, [scriptPath, tmpInput, tmpOutput], {
                 timeout: 120_000
             })
 
