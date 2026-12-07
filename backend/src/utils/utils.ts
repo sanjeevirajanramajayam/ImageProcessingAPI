@@ -175,36 +175,59 @@ export const applyTransformations = async (imageBuffer: Buffer, transformations:
     return { finalBuffer, outputFormat }
 }
 
+function toNormalizedNumber(value: unknown): number | null {
+    if (value === undefined || value === null || value === "") {
+        return null
+    }
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : null
+}
+
+function toNormalizedFormat(value: unknown): string | null {
+    if (typeof value !== "string" || value.trim() === "") {
+        return null
+    }
+    const lower = value.trim().toLowerCase()
+    return lower === "jpg" ? "jpeg" : lower
+}
+
 export function normalizeTransformations(t: any) {
+    // [WHY]: Query params arrive as strings ("0800", "JPG") while defaults/programmatic calls pass
+    //        numbers or booleans. Unnormalized JSON serialization duplicates S3/Redis cache entries.
+    // [HOW]: Coerce numeric params with Number(), canonicalize `jpg`->`jpeg` lowercase, and normalize
+    //        boolean flags (`grayscale`, `sepia`, `remove_bg`) to strict booleans.
+    // [INVARIANTS/WHEN]: Semantically identical transformation objects always yield the same SHA-256 hash.
+    const source = t || {}
     return {
-        resize: t.resize
-            ? { width: t.resize.width ?? null, height: t.resize.height ?? null }
-            : null,
-
-        crop: t.crop
+        resize: source.resize
             ? {
-                width: t.crop.width ?? null,
-                height: t.crop.height ?? null,
-                x: t.crop.x ?? null,
-                y: t.crop.y ?? null
+                width: toNormalizedNumber(source.resize.width),
+                height: toNormalizedNumber(source.resize.height),
             }
             : null,
 
-        rotate: t.rotate ?? null,
-        format: t.format ?? null,
-
-        filters: t.filters
+        crop: source.crop
             ? {
-                grayscale: !!t.filters.grayscale,
-                sepia: !!t.filters.sepia
+                width: toNormalizedNumber(source.crop.width),
+                height: toNormalizedNumber(source.crop.height),
+                x: toNormalizedNumber(source.crop.x),
+                y: toNormalizedNumber(source.crop.y),
             }
             : null,
 
-        remove_bg: t.remove_bg
+        rotate: toNormalizedNumber(source.rotate),
+        format: toNormalizedFormat(source.format),
+
+        filters: {
+            grayscale: Boolean(source.filters?.grayscale),
+            sepia: Boolean(source.filters?.sepia),
+        },
+
+        remove_bg: Boolean(source.remove_bg),
     }
 }
 
-export function generateHash(versionId: String, transformations: any) {
+export function generateHash(versionId: string, transformations: any) {
     const hash = crypto
         .createHash("sha256")
         .update(JSON.stringify({
