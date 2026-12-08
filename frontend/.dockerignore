@@ -18,12 +18,12 @@ backend/src/generated/prisma
 ./src/generated/prisma
 
 node_modules
-.parcel-cache
 dist
 dist/
 ./dist/
 ./dist
 frontend/dist
-frontend/.parcel-cache
+.vite
+node_modules/.vite
 .vscode
 .git.bfg-report

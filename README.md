@@ -25,9 +25,9 @@ A high-performance, scalable image processing and delivery service inspired by *
   - **Tier 1 (Redis)**: Sub-millisecond pre-signed URL redirects for previously requested transformation parameters.
   - **Tier 2 (S3/MinIO Object Storage)**: Transformed image assets are persisted under deterministic SHA-256 parameter hashes to eliminate redundant processing.
   - **Tier 3 (Sharp / libvips Pipeline)**: Ultra-fast native image manipulation pipeline when generating new variations.
-- **🔄 Smart Cache Invalidation**: Automatic gallery cache versioning (`userImagesVersion:{userId}`) to ensure instantaneous synchronization on uploads and deletions.
+- **🔄 Smart Cache Invalidation**: Automatic gallery cache versioning (`galleryCacheVersion:{userId}`) to ensure instantaneous synchronization on uploads and deletions.
 - **🔐 Secure Authentication**: JWT Access Tokens with HTTP-only Refresh Token rotation, bcrypt password hashing, and role/user-scoped asset authorization.
-- **🖼️ Interactive Web Dashboard**: Built with React 19, Tailwind CSS v4, and interactive crop selectors (`react-easy-crop`) for real-time visual transformation previews.
+- **🖼️ Interactive Web Dashboard**: Built with React 19, Vite, Tailwind CSS v4, and a custom interactive `ImageCropper` for real-time visual transformation previews.
 - **🐳 1-Command Docker Orchestration**: Full-stack multi-container setup including MariaDB, Redis, MinIO S3-compatible storage, Backend, and Frontend.
 
 ---
@@ -88,10 +88,10 @@ flowchart TD
 
 ### **Frontend**
 - **Framework**: React 19
-- **Bundler**: Parcel
+- **Bundler**: Vite
 - **Styling**: Tailwind CSS v4
-- **Routing**: React Router DOM v6
-- **UI Components**: `react-easy-crop`, Axios
+- **Routing**: React Router DOM v7
+- **UI Components**: Custom `ImageCropper`, Axios
 
 ---
 
@@ -158,7 +158,7 @@ npm run dev
 cd ../frontend
 npm install
 
-# Start Parcel dev server
+# Start Vite dev server
 npm run dev
 ```
 Open [http://localhost:1234](http://localhost:1234) in your browser.

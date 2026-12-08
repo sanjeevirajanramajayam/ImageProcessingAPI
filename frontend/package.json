@@ -6,26 +6,24 @@
   "author": "",
   "type": "module",
   "scripts": {
-    "dev": "npx parcel index.html",
-    "build": "npx parcel build index.html --dist-dir dist",
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --port 1234",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "dependencies": {
-    "@tailwindcss/postcss": "^4.2.0",
     "@types/react-router": "^5.1.20",
     "axios": "^1.13.6",
-    "parcel": "^2.16.4",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
     "react-router-dom": "^7.18.4",
     "tailwindcss": "^4.2.0"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
-    "buffer": "^6.0.3"
-  },
-  "@parcel/resolver-default": {
-    "packageExports": true
+    "@vitejs/plugin-react": "^6.3.1",
+    "vite": "^8.4.1"
   }
 }

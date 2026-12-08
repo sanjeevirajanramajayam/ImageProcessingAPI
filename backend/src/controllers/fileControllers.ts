@@ -97,7 +97,7 @@ export const uploadFiles = async (req: Request, res: Response) => {
     }),
   );
 
-  await redisClient.incr(`userImagesVersion:${foundUser.id}`);
+  await redisClient.incr(`galleryCacheVersion:${foundUser.id}`);
 
   return res.status(200).json({
     uploadedFiles,
@@ -121,7 +121,7 @@ export const viewFiles = async (req: Request, res: Response) => {
   );
   const offset = (page - 1) * limit;
   const cacheVersion = Number(
-    (await redisClient.get(`userImagesVersion:${foundUser.id}`)) ?? 0,
+    (await redisClient.get(`galleryCacheVersion:${foundUser.id}`)) ?? 0,
   );
   const cacheKey = `userImages:${foundUser.id}:v${cacheVersion}:page:${page}:limit:${limit}`;
 
@@ -509,7 +509,7 @@ async function invalidateImageCaches(
   //        deleted images remain resolvable via cached redirects/metadata until TTL expiry.
   // [HOW]: Use cursor-based `SCAN` (`scanIterator`, yielding string[] batches in redis v5) instead
   //        of O(N) blocking `KEYS` to delete all `${imageKey}/cache/*` entries, delete the
-  //        single-image key, and increment `userImagesVersion:<userId>` to bust gallery pages.
+  //        single-image key, and increment `galleryCacheVersion:<userId>` to bust gallery pages.
   // [INVARIANTS/WHEN]: Must execute AFTER the MariaDB record is deleted so concurrent readers
   //                    cannot re-populate Redis from a still-visible database row.
   await redisClient.del(`userImage:${userId}:${imageId}`);
@@ -523,7 +523,7 @@ async function invalidateImageCaches(
     }
   }
 
-  await redisClient.incr(`userImagesVersion:${userId}`);
+  await redisClient.incr(`galleryCacheVersion:${userId}`);
 }
 
 export const deleteImage = async (req: Request, res: Response) => {

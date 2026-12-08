@@ -5,3 +5,5 @@
 - Implement CDN
 - Implement Rate-limiting
 - Implement Job based Queue System
+- Implement transform presets (named presets / allowlisted sizes)
+- Implement SDK helper (for signed transform URLs)

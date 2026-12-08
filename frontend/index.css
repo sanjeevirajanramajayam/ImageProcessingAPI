@@ -1,4 +1,6 @@
 
+@import "tailwindcss";
+
 /* HTML: <p>Loading...</p> */
 .loader {
     width: 50px;
@@ -43,5 +45,3 @@
     background-size: 16px 16px;
     background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
-
-@import "tailwindcss";

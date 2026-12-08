@@ -7,10 +7,10 @@ RUN npm ci
 
 COPY . .
 
-ARG REACT_APP_API_URL=http://localhost:4000
-ENV REACT_APP_API_URL=$REACT_APP_API_URL
+ARG VITE_API_URL=http://localhost:4000
+ENV VITE_API_URL=$VITE_API_URL
 
-RUN rm -rf dist .parcel-cache && npm run build
+RUN npm run build
 
 FROM nginx:1.27-alpine AS production
 
