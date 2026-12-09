@@ -4,6 +4,11 @@ import jwt from "jsonwebtoken";
 import bcrypt from "bcrypt";
 import { validateEmail, validatePassword, sanitizeString } from "../utils/validation";
 import { sendError, logError } from "../utils/errorHandler";
+import {
+  toLoginResponseDto,
+  toRegisterResponseDto,
+  toUserSummaryDto,
+} from "../dtos";
 
 const accessSecret = process.env.JWT_ACCESS_TOKEN!;
 const refreshSecret = process.env.JWT_REFRESH_TOKEN!;
@@ -67,12 +72,9 @@ export const registerUser = async (req: Request, res: Response) => {
       },
     });
 
-    return res.status(201).json({
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      message: "Registration successful",
-    });
+    return res
+      .status(201)
+      .json(toRegisterResponseDto(user, "Registration successful"));
   } catch (error: any) {
     logError("Registration", error);
     return sendError(res, 500, "REGISTRATION_FAILED", "Failed to create account");
@@ -88,7 +90,7 @@ export const viewUsers = async (req: Request, res: Response) => {
     },
   });
 
-  return res.status(200).json(users);
+  return res.status(200).json(users.map(toUserSummaryDto));
 };
 
 export const loginUser = async (req: Request, res: Response) => {
@@ -133,11 +135,9 @@ export const loginUser = async (req: Request, res: Response) => {
       maxAge: REFRESH_COOKIE_MAX_AGE_MS,
     });
 
-    return res.status(200).json({
-      accessToken,
-      user: { id: user.id, name: user.name, email: user.email },
-      message: "Login successful",
-    });
+    return res
+      .status(200)
+      .json(toLoginResponseDto(user, accessToken, "Login successful"));
   } catch (error) {
     logError("Login", error);
     return sendError(res, 500, "LOGIN_ERROR", "Login failed");

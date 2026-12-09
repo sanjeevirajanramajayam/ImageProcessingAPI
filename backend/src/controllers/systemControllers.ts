@@ -1,20 +1,23 @@
 import { Request, Response } from "express";
 import { prisma } from "../lib/prisma";
+import { HealthStatusResponseDto, toUserStatsResponseDto } from "../dtos";
 
 export const getHealthStatus = async (req: Request, res: Response) => {
   try {
     await prisma.$queryRaw`SELECT 1`;
-    return res.status(200).json({
+    const healthDto: HealthStatusResponseDto = {
       status: "healthy",
       timestamp: new Date().toISOString(),
       uptime: process.uptime(),
-    });
+    };
+    return res.status(200).json(healthDto);
   } catch (error) {
-    return res.status(503).json({
+    const unhealthyDto: HealthStatusResponseDto = {
       status: "unhealthy",
       error: "Database connection failed",
       timestamp: new Date().toISOString(),
-    });
+    };
+    return res.status(503).json(unhealthyDto);
   }
 };
 
@@ -45,13 +48,7 @@ export const getUserStats = async (req: Request, res: Response) => {
       where: { user_id: req.user.id },
     });
 
-    return res.status(200).json({
-      user: foundUser,
-      stats: {
-        totalImages,
-      },
-      timestamp: new Date().toISOString(),
-    });
+    return res.status(200).json(toUserStatsResponseDto(foundUser, totalImages));
   } catch (error) {
     console.error("Stats error:", error);
     return res.status(500).json({

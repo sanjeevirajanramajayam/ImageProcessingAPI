@@ -20,6 +20,14 @@ import { Request, Response } from "express";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import sharp from "sharp";
 import { redisClient } from "../config/redisClient";
+import {
+  DeleteImageResponseDto,
+  UploadImagesResponseDto,
+  toImageDetailResponseDto,
+  toImageWithUrlDto,
+  toPaginatedImagesResponseDto,
+  toUploadedImageDto,
+} from "../dtos";
 
 const bucketName = process.env.BUCKET_NAME!;
 const DEFAULT_PAGE = 1;
@@ -99,10 +107,12 @@ export const uploadFiles = async (req: Request, res: Response) => {
 
   await redisClient.incr(`galleryCacheVersion:${foundUser.id}`);
 
-  return res.status(200).json({
-    uploadedFiles,
+  const responseBody: UploadImagesResponseDto = {
+    uploadedFiles: uploadedFiles.map(toUploadedImageDto),
     message: `Successfully uploaded ${uploadedFiles.length} image(s)`,
-  });
+  };
+
+  return res.status(200).json(responseBody);
 };
 
 export const viewFiles = async (req: Request, res: Response) => {
@@ -151,21 +161,16 @@ export const viewFiles = async (req: Request, res: Response) => {
       const command = new GetObjectCommand(getObjectParams);
       const url = await getSignedUrl(publicS3, command, { expiresIn: 3600 });
 
-      return { ...image, url };
+      return toImageWithUrlDto(image, url);
     }),
   );
 
-  const responseBody = {
+  const responseBody = toPaginatedImagesResponseDto(
     userImages,
-    pagination: {
-      page,
-      limit,
-      totalImages,
-      totalPages: Math.max(1, Math.ceil(totalImages / limit)),
-      hasNextPage: page * limit < totalImages,
-      hasPreviousPage: page > 1,
-    },
-  };
+    page,
+    limit,
+    totalImages,
+  );
 
   await redisClient.set(cacheKey, JSON.stringify(responseBody), {
     EX: 900,
@@ -209,14 +214,12 @@ export const viewFile = async (req: Request, res: Response) => {
     const command = new GetObjectCommand(getObjectParams);
     const url = await getSignedUrl(publicS3, command, { expiresIn: 3600 });
 
-    // Expire cache before the 3600s pre-signed URL expires
-    await redisClient.set(
-      cacheKey,
-      JSON.stringify({ image_id: image.image_id, url: url }),
-      { EX: 900 },
-    );
+    const responseDto = toImageDetailResponseDto(image, url);
 
-    return res.status(200).json({ image_id: image.image_id, url: url });
+    // Expire cache before the 3600s pre-signed URL expires
+    await redisClient.set(cacheKey, JSON.stringify(responseDto), { EX: 900 });
+
+    return res.status(200).json(responseDto);
   } else {
     return sendError(res, 404, "IMAGE_NOT_FOUND", "Image not found");
   }
@@ -510,7 +513,7 @@ async function invalidateImageCaches(
   // [HOW]: Use cursor-based `SCAN` (`scanIterator`, yielding string[] batches in redis v5) instead
   //        of O(N) blocking `KEYS` to delete all `${imageKey}/cache/*` entries, delete the
   //        single-image key, and increment `galleryCacheVersion:<userId>` to bust gallery pages.
-  // [INVARIANTS/WHEN]: Must execute AFTER the MariaDB record is deleted so concurrent readers
+  // [INVARIANTS/WHEN]: Must execute AFTER the MySQL record is deleted so concurrent readers
   //                    cannot re-populate Redis from a still-visible database row.
   await redisClient.del(`userImage:${userId}:${imageId}`);
 
@@ -576,7 +579,10 @@ export const deleteImage = async (req: Request, res: Response) => {
 
     await invalidateImageCaches(foundUser.id, imageId, image.image_id);
 
-    return res.status(200).json({ message: "Image deleted successfully" });
+    const responseDto: DeleteImageResponseDto = {
+      message: "Image deleted successfully",
+    };
+    return res.status(200).json(responseDto);
   } catch (err) {
     logError("Delete", err);
     return sendError(res, 500, "DELETE_FAILED", "Failed to delete image");
