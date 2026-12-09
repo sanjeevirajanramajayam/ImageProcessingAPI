@@ -9,6 +9,12 @@ import {
 } from "../controllers/fileControllers";
 import verifyJWT from "./../middleware/verifyJWT";
 import { transformLimiter } from "../middleware/rateLimiter";
+import { validateRequest } from "../middleware/validateRequest";
+import {
+  imageIdParamSchema,
+  paginationQuerySchema,
+  transformQuerySchema,
+} from "../schemas";
 
 const ALLOWED_MIME_TYPES = new Set([
   "image/jpeg",
@@ -43,9 +49,29 @@ const upload = multer({
 const router = express.Router();
 
 router.post("/upload", verifyJWT, upload.array("file"), uploadFiles);
-router.get("/get-user-images", verifyJWT, viewFiles);
-router.get("/:id/transform", transformLimiter, transformImage);
-router.get("/:id", verifyJWT, viewFile);
-router.delete("/:id", verifyJWT, deleteImage);
+router.get(
+  "/get-user-images",
+  verifyJWT,
+  validateRequest({ query: paginationQuerySchema }),
+  viewFiles,
+);
+router.get(
+  "/:id/transform",
+  transformLimiter,
+  validateRequest({ params: imageIdParamSchema, query: transformQuerySchema }),
+  transformImage,
+);
+router.get(
+  "/:id",
+  verifyJWT,
+  validateRequest({ params: imageIdParamSchema }),
+  viewFile,
+);
+router.delete(
+  "/:id",
+  verifyJWT,
+  validateRequest({ params: imageIdParamSchema }),
+  deleteImage,
+);
 
 export default router;

@@ -4,7 +4,6 @@ import {
   getRandomImageName,
   applyTransformations,
   generateHash,
-  MAX_IMAGE_DIMENSION,
   TransformValidationError,
 } from "../utils/utils";
 import { sendError, logError } from "../utils/errorHandler";
@@ -22,22 +21,22 @@ import sharp from "sharp";
 import { redisClient } from "../config/redisClient";
 import {
   DeleteImageResponseDto,
+  ImageIdParamDto,
+  PaginationQueryDto,
+  TransformImageQueryDto,
   UploadImagesResponseDto,
   toImageDetailResponseDto,
   toImageWithUrlDto,
   toPaginatedImagesResponseDto,
   toUploadedImageDto,
 } from "../dtos";
+import {
+  imageIdParamSchema,
+  paginationQuerySchema,
+  transformQuerySchema,
+} from "../schemas";
 
 const bucketName = process.env.BUCKET_NAME!;
-const DEFAULT_PAGE = 1;
-const DEFAULT_LIMIT = 12;
-const MAX_LIMIT = 48;
-
-const parsePositiveInt = (value: unknown, fallback: number) => {
-  const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
-};
 
 const ALLOWED_IMAGE_FORMATS = new Set(["jpeg", "png", "webp", "gif"]);
 
@@ -124,11 +123,9 @@ export const viewFiles = async (req: Request, res: Response) => {
     return sendError(res, 404, "USER_NOT_FOUND", "User not found");
   }
 
-  const page = parsePositiveInt(req.query.page, DEFAULT_PAGE);
-  const limit = Math.min(
-    parsePositiveInt(req.query.limit, DEFAULT_LIMIT),
-    MAX_LIMIT,
-  );
+  const { page, limit } =
+    (res.locals.validated?.query as PaginationQueryDto | undefined) ??
+    paginationQuerySchema.parse(req.query);
   const offset = (page - 1) * limit;
   const cacheVersion = Number(
     (await redisClient.get(`galleryCacheVersion:${foundUser.id}`)) ?? 0,
@@ -180,11 +177,9 @@ export const viewFiles = async (req: Request, res: Response) => {
 };
 
 export const viewFile = async (req: Request, res: Response) => {
-  const image_id = Number(req.params.id);
-
-  if (!Number.isInteger(image_id) || image_id <= 0) {
-    return sendError(res, 400, "INVALID_IMAGE_ID", "Invalid image ID format");
-  }
+  const { id: image_id } =
+    (res.locals.validated?.params as ImageIdParamDto | undefined) ??
+    imageIdParamSchema.parse(req.params);
   const foundUser = await prisma.user.findFirst({
     where: { email: req.user!.email },
   });
@@ -227,6 +222,9 @@ export const viewFile = async (req: Request, res: Response) => {
 
 export const transformImage = async (req: Request, res: Response) => {
   try {
+    const { id: imageId } =
+      (res.locals.validated?.params as ImageIdParamDto | undefined) ??
+      imageIdParamSchema.parse(req.params);
     const {
       w,
       h,
@@ -239,112 +237,29 @@ export const transformImage = async (req: Request, res: Response) => {
       gray,
       sepia,
       remove_bg,
-    } = req.query;
-
-    const parsedW = w !== undefined ? Number(w) : undefined;
-    const parsedH = h !== undefined ? Number(h) : undefined;
-
-    // [WHY]: Reject oversized or non-integer resize dimensions before touching Redis, S3, or Sharp
-    //        to prevent memory exhaustion (OOM DoS) and avoid caching invalid parameter keys.
-    // [HOW]: Validate optional `w` and `h` against [1, MAX_IMAGE_DIMENSION] upfront.
-    // [INVARIANTS/WHEN]: Any provided resize dimension is an integer in [1, 4096].
-    if (
-      (parsedW !== undefined &&
-        (!Number.isInteger(parsedW) || parsedW < 1 || parsedW > MAX_IMAGE_DIMENSION)) ||
-      (parsedH !== undefined &&
-        (!Number.isInteger(parsedH) || parsedH < 1 || parsedH > MAX_IMAGE_DIMENSION))
-    ) {
-      return sendError(
-        res,
-        400,
-        "INVALID_DIMENSIONS",
-        `Width and height must be integers between 1 and ${MAX_IMAGE_DIMENSION}`,
-      );
-    }
-
-    // [WHY]: Validate crop, rotate, and format syntax early so malformed queries return 400
-    //        instead of throwing in Sharp or polluting S3/Redis cache keys.
-    // [HOW]: Check positive integer crop width/height, non-negative integer x/y, finite rotate,
-    //        and allowed output format strings.
-    // [INVARIANTS/WHEN]: Partial crop_w without crop_h (or vice versa) or non-integer bounds fail fast with 400.
-    const hasCropParams =
-      crop_w !== undefined ||
-      crop_h !== undefined ||
-      crop_x !== undefined ||
-      crop_y !== undefined;
-    if (hasCropParams) {
-      if (crop_w === undefined || crop_h === undefined) {
-        return sendError(
-          res,
-          400,
-          "INVALID_CROP_DIMENSIONS",
-          "Both crop_w and crop_h are required when cropping",
-        );
-      }
-      const cw = Number(crop_w);
-      const ch = Number(crop_h);
-      const cx = crop_x !== undefined ? Number(crop_x) : 0;
-      const cy = crop_y !== undefined ? Number(crop_y) : 0;
-      if (
-        !Number.isInteger(cw) ||
-        !Number.isInteger(ch) ||
-        !Number.isInteger(cx) ||
-        !Number.isInteger(cy) ||
-        cw <= 0 ||
-        ch <= 0 ||
-        cx < 0 ||
-        cy < 0
-      ) {
-        return sendError(
-          res,
-          400,
-          "INVALID_CROP_DIMENSIONS",
-          "Crop dimensions must be positive integers with non-negative x/y offsets",
-        );
-      }
-    }
-
-    if (rotate !== undefined && !Number.isFinite(Number(rotate))) {
-      return sendError(res, 400, "INVALID_ROTATE", "Rotation angle must be a valid number");
-    }
-
-    if (
-      format !== undefined &&
-      !["jpeg", "jpg", "png", "webp"].includes(String(format).toLowerCase())
-    ) {
-      return sendError(
-        res,
-        400,
-        "INVALID_FORMAT",
-        "Format must be one of: jpeg, jpg, png, webp",
-      );
-    }
+    } =
+      (res.locals.validated?.query as TransformImageQueryDto | undefined) ??
+      transformQuerySchema.parse(req.query);
 
     const transformations = {
-      resize: w || h ? { width: w, height: h } : undefined,
+      resize: w !== undefined || h !== undefined ? { width: w, height: h } : undefined,
       crop:
-        crop_w && crop_h
+        crop_w !== undefined && crop_h !== undefined
           ? {
               width: crop_w,
               height: crop_h,
-              x: crop_x || 0,
-              y: crop_y || 0,
+              x: crop_x ?? 0,
+              y: crop_y ?? 0,
             }
           : undefined,
-      rotate: rotate,
-      format: format,
+      rotate,
+      format,
       filters: {
-        grayscale: gray === "true",
-        sepia: sepia === "true",
+        grayscale: Boolean(gray),
+        sepia: Boolean(sepia),
       },
-      remove_bg: remove_bg === "true",
+      remove_bg: Boolean(remove_bg),
     };
-
-    const imageId = Number(req.params.id);
-
-    if (!Number.isInteger(imageId) || imageId <= 0) {
-      return sendError(res, 400, "INVALID_IMAGE_ID", "Invalid imageId");
-    }
 
     const requiredImage = await prisma.images.findFirst({
       where: {
@@ -531,14 +446,9 @@ async function invalidateImageCaches(
 
 export const deleteImage = async (req: Request, res: Response) => {
   try {
-    const imageId = Number(req.params.id);
-
-    // [WHY]: Guard against NaN, decimals, or non-positive IDs before touching DB/S3/Redis.
-    // [HOW]: Enforce strict positive integer validation via Number.isInteger.
-    // [INVARIANTS/WHEN]: Downstream queries receive a valid positive integer primary key.
-    if (!Number.isInteger(imageId) || imageId <= 0) {
-      return sendError(res, 400, "INVALID_IMAGE_ID", "Invalid imageId");
-    }
+    const { id: imageId } =
+      (res.locals.validated?.params as ImageIdParamDto | undefined) ??
+      imageIdParamSchema.parse(req.params);
 
     const foundUser = await prisma.user.findFirst({
       where: { email: req.user!.email },

@@ -2,13 +2,15 @@ import { prisma } from "../lib/prisma";
 import { Request, Response } from "express";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcrypt";
-import { validateEmail, validatePassword, sanitizeString } from "../utils/validation";
 import { sendError, logError } from "../utils/errorHandler";
 import {
+  LoginRequestDto,
+  RegisterRequestDto,
   toLoginResponseDto,
   toRegisterResponseDto,
   toUserSummaryDto,
 } from "../dtos";
+import { loginSchema, registerSchema } from "../schemas";
 
 const accessSecret = process.env.JWT_ACCESS_TOKEN!;
 const refreshSecret = process.env.JWT_REFRESH_TOKEN!;
@@ -30,35 +32,12 @@ function getRefreshCookieOptions() {
 }
 
 export const registerUser = async (req: Request, res: Response) => {
-  const { username, email, password } = req.body;
-
-  if (!username || !email || !password) {
-    return sendError(res, 400, "VALIDATION_ERROR", "Username, email, and password are required");
-  }
-
-  const sanitizedUsername = sanitizeString(username);
-  if (sanitizedUsername.length < 2) {
-    return sendError(res, 400, "VALIDATION_ERROR", "Username must be at least 2 characters");
-  }
-
-  // [WHY]: RFC 5321 treats domain names case-insensitively and databases enforce uniqueness on
-  //        stored lowercase emails. Checking raw casing before lowercasing on insert allowed
-  //        mixed-case duplicates to bypass the 409 check and fail with a 500 constraint error.
-  // [HOW]: Trim and lowercase `email` once before validation, duplicate lookup, and insert.
-  // [INVARIANTS/WHEN]: All stored and queried user emails are canonically lowercase.
-  const normalizedEmail = String(email).trim().toLowerCase();
-
-  if (!validateEmail(normalizedEmail)) {
-    return sendError(res, 400, "INVALID_EMAIL", "Please provide a valid email address");
-  }
-
-  const passwordError = validatePassword(password);
-  if (passwordError) {
-    return sendError(res, 400, "WEAK_PASSWORD", passwordError);
-  }
+  const { username, email, password } =
+    (res.locals.validated?.body as RegisterRequestDto | undefined) ??
+    registerSchema.parse(req.body ?? {});
 
   try {
-    const existingUser = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+    const existingUser = await prisma.user.findUnique({ where: { email } });
     if (existingUser) {
       return sendError(res, 409, "DUPLICATE_EMAIL", "Email already registered");
     }
@@ -66,8 +45,8 @@ export const registerUser = async (req: Request, res: Response) => {
     const hashedPassword = await bcrypt.hash(password, 10);
     const user = await prisma.user.create({
       data: {
-        name: sanitizedUsername,
-        email: normalizedEmail,
+        name: username,
+        email,
         password: hashedPassword,
       },
     });
@@ -95,18 +74,12 @@ export const viewUsers = async (req: Request, res: Response) => {
 
 export const loginUser = async (req: Request, res: Response) => {
   try {
-    const { email, password } = req.body;
-
-    if (!email || !password) {
-      return sendError(res, 400, "VALIDATION_ERROR", "Email and password are required");
-    }
-
-    if (!validateEmail(email)) {
-      return sendError(res, 400, "INVALID_EMAIL", "Please provide a valid email address");
-    }
+    const { email, password } =
+      (res.locals.validated?.body as LoginRequestDto | undefined) ??
+      loginSchema.parse(req.body ?? {});
 
     const user = await prisma.user.findFirst({
-      where: { email: email.toLowerCase() },
+      where: { email },
     });
 
     if (!user) {
