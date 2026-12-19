@@ -28,7 +28,7 @@ A high-performance, scalable image processing and delivery service inspired by *
 - **🔄 Smart Cache Invalidation**: Automatic gallery cache versioning (`galleryCacheVersion:{userId}`) to ensure instantaneous synchronization on uploads and deletions.
 - **🔐 Secure Authentication**: JWT Access Tokens with HTTP-only Refresh Token rotation, bcrypt password hashing, and role/user-scoped asset authorization.
 - **🖼️ Interactive Web Dashboard**: Built with React 19, Vite, Tailwind CSS v4, and a custom interactive `ImageCropper` for real-time visual transformation previews.
-- **🐳 1-Command Docker Orchestration**: Full-stack multi-container setup including MariaDB, Redis, MinIO S3-compatible storage, Backend, and Frontend.
+- **🐳 1-Command Docker Orchestration**: Full-stack multi-container setup including MySQL 8.4, Redis, MinIO S3-compatible storage, Backend, and Frontend.
 
 ---
 
@@ -48,7 +48,7 @@ flowchart TD
 
     subgraph CachingAndDB ["Data & Cache Layer"]
         Redis[("⚡ Redis Cache (:6379)\n- Signed URL Cache\n- Gallery Versioning")]
-        DB[("🗄️ MariaDB / MySQL (:3306)\nPrisma ORM")]
+        DB[("🗄️ MySQL 8.4 (:3306)\nPrisma ORM")]
     end
 
     subgraph ObjectStorage ["Object Storage (:9000)"]
@@ -80,7 +80,7 @@ flowchart TD
 - **Runtime**: Node.js with TypeScript & `tsx`
 - **Framework**: Express 5
 - **Image Processing**: Sharp (libvips), Python 3 (`rembg` for background removal)
-- **Database & ORM**: MariaDB / MySQL with Prisma ORM (`@prisma/adapter-mariadb`)
+- **Database & ORM**: MySQL 8.4 with Prisma ORM (`@prisma/adapter-mariadb`)
 - **Object Storage**: AWS S3 SDK (`@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`) / MinIO
 - **Cache & Performance**: Redis (`redis` v5 client)
 - **Security & Validation**: JSON Web Tokens (`jsonwebtoken`), `bcrypt`, `helmet`, `cors`, `cookie-parser`, `express-rate-limit`, `multer`
@@ -124,7 +124,7 @@ docker compose up --build
 - 🗄️ **MinIO Console**: [http://localhost:9001](http://localhost:9001) *(User: `admin`, Password: `password`)*
 - 📦 **MinIO S3 API**: [http://localhost:9000](http://localhost:9000)
 - ⚡ **Redis**: `localhost:6379`
-- 🗃️ **MariaDB**: `localhost:3307` *(mapped from container port `3306`)*
+- 🗃️ **MySQL**: `localhost:3307` *(mapped from container port `3306`)*
 
 ---
 
@@ -136,7 +136,7 @@ If you prefer running services natively outside Docker:
 - **Node.js**: v18+ (CI uses Node 20; Dockerfiles use Node 22)
 - **Python**: 3.9+ (with `pip install -r backend/scripts/requirements.txt` for `rembg`, `pillow`, `onnxruntime`)
 - **Redis Server** running on `localhost:6379`
-- **MySQL / MariaDB** running on `localhost:3306`
+- **MySQL 8+** running on `localhost:3306`
 - **MinIO** or an **AWS S3** bucket
 
 ### 1. Backend Setup
@@ -320,7 +320,7 @@ JWT_REFRESH_TOKEN="your-own-refresh-token"
 
 ## 🧪 Testing
 
-The backend includes an integration test suite using **Vitest** and **Supertest** with containerized testing services (`mariadb:10.6` on port `3307` and `redis:7-alpine` on port `6379`).
+The backend includes an integration test suite using **Vitest** and **Supertest** with containerized testing services (`mysql:8.4` on port `3307` and `redis:7-alpine` on port `6379`).
 
 ```bash
 cd backend
@@ -329,7 +329,7 @@ npm test
 ```
 This automated command:
 1. Spins up an isolated testing Docker Compose stack (`testingDocker.yaml`).
-2. Waits for TCP readiness on MariaDB (`3307`) and Redis (`6379`).
+2. Waits for MySQL (`3307`) health check / TCP readiness and Redis (`6379`).
 3. Applies the Prisma schema and generates the Prisma client using `.env.test`.
 4. Executes the Vitest test suite (`auth`, `register`, `upload`).
 5. Tears down the test containers upon completion.

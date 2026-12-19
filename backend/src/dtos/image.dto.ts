@@ -74,6 +74,37 @@ export interface DeleteImageResponseDto {
   message: string;
 }
 
+export type AllowedUploadMimeType =
+  | "image/jpeg"
+  | "image/jpg"
+  | "image/png"
+  | "image/webp"
+  | "image/gif";
+
+/**
+ * Request DTO for `POST /image/upload-url`.
+ */
+export interface PresignedUploadRequestDto {
+  contentType: AllowedUploadMimeType;
+  sizeBytes: number;
+}
+
+/**
+ * Response DTO returned by `POST /image/upload-url`.
+ */
+export interface PresignedUploadResponseDto {
+  uploadUrl: string;
+  imageKey: string;
+  expiresIn: number;
+}
+
+/**
+ * Request DTO for `POST /image/confirm-upload`.
+ */
+export interface ConfirmUploadRequestDto {
+  imageKey: string;
+}
+
 /**
  * Maps a persisted image record to `UploadedImageDto`.
  */

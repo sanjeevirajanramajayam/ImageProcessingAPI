@@ -22,7 +22,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    command: npx prisma db push
+    command: sh -c "npx prisma migrate deploy || npx prisma db push"
     restart: "no"
 
   backend:
@@ -45,6 +45,7 @@ services:
       DB_NAME: ${DB_NAME:-imageprocessing}
       DATABASE_URL: mysql://${DB_USER:-root}:${DB_PASSWORD:-1234}@db:3306/${DB_NAME:-imageprocessing}
       REDIS_URL: redis://redis:6379
+      QUEUE_REDIS_URL: redis://redis-queue:6379
       S3_ENDPOINT: http://minio:9000
       PUBLIC_S3_ENDPOINT: http://localhost:9000
       BUCKET_NAME: ${BUCKET_NAME:-z-image-processing-storage}
@@ -60,15 +61,44 @@ services:
         condition: service_started
       redis:
         condition: service_started
+      redis-queue:
+        condition: service_started
+
+  worker:
+    build:
+      context: ./backend
+      target: production
+    container_name: image-worker
+    command: npm run worker
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      NODE_ENV: production
+      REDIS_URL: redis://redis:6379
+      QUEUE_REDIS_URL: redis://redis-queue:6379
+      S3_ENDPOINT: http://minio:9000
+      PUBLIC_S3_ENDPOINT: http://localhost:9000
+      BUCKET_NAME: ${BUCKET_NAME:-z-image-processing-storage}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-admin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-password}
+      MINIO_REGION: ${MINIO_REGION:-us-east-1}
+    depends_on:
+      redis:
+        condition: service_started
+      redis-queue:
+        condition: service_started
+      minio:
+        condition: service_started
 
   db:
-    image: mariadb:10.6
+    image: mysql:8.4
     container_name: mysql-db
     environment:
-      MARIADB_ROOT_PASSWORD: ${DB_PASSWORD:-1234}
-      MARIADB_DATABASE: ${DB_NAME:-imageprocessing}
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-1234}
+      MYSQL_DATABASE: ${DB_NAME:-imageprocessing}
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p\"$$MYSQL_ROOT_PASSWORD\""]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -96,6 +126,13 @@ services:
     container_name: redis
     ports:
       - "6379:6379"
+
+  redis-queue:
+    image: redis:8.6.2-alpine
+    container_name: redis-queue
+    command: redis-server --maxmemory-policy noeviction
+    ports:
+      - "6380:6379"
 
 volumes:
   mysql_vol:

@@ -44,19 +44,37 @@ const UploadImage = () => {
   const handleSubmit = async () => {
     if (isUploading || !files || files.length === 0) return;
 
-    const formData = new FormData();
+    const selectedFiles = Array.from(files);
     try {
       setUploading(true);
       const abortController = new AbortController();
       abortRef.current = abortController;
-      Array.from(files).forEach((file) => {
-        formData.append("file", file);
-      });
-      const res = await axiosPrivate.post("/image/upload", formData, {
-        signal: abortController.signal,
-      });
-      console.log(res);
-      showToast(`Successfully uploaded ${Array.from(files).length} image(s)!`, "success");
+
+      await Promise.all(
+        selectedFiles.map(async (file) => {
+          const { data } = await axiosPrivate.post(
+            "/image/upload-url",
+            {
+              contentType: file.type || "image/jpeg",
+              sizeBytes: file.size,
+            },
+            { signal: abortController.signal },
+          );
+
+          await axios.put(data.uploadUrl, file, {
+            headers: { "Content-Type": file.type || "image/jpeg" },
+            signal: abortController.signal,
+          });
+
+          await axiosPrivate.post(
+            "/image/confirm-upload",
+            { imageKey: data.imageKey },
+            { signal: abortController.signal },
+          );
+        }),
+      );
+
+      showToast(`Successfully uploaded ${selectedFiles.length} image(s)!`, "success");
       setFiles(null);
       setTimeout(() => navigate("/images"), 1500);
     } catch (err) {

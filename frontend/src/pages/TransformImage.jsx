@@ -309,7 +309,7 @@ const TransformImage = () => {
     showToast("Reset all transformation settings", "info");
   };
 
-  const applyTransform = () => {
+  const applyTransform = async () => {
     if (resize.width !== "" && (Number(resize.width) < 1 || Number(resize.width) > MAX_DIMENSION)) {
       showToast(`Width must be between 1 and ${MAX_DIMENSION} px`, "error");
       return;
@@ -341,7 +341,18 @@ const TransformImage = () => {
     if (removeBg) params.append("remove_bg", "true");
 
     const query = params.toString();
-    const fullUrl = `${API_BASE_URL}/image/${id}/transform${query ? `?${query}` : ""}`;
+    let fullUrl = `${API_BASE_URL}/image/${id}/transform${query ? `?${query}` : ""}`;
+
+    try {
+      const signRes = await axiosPrivate.get(
+        `/image/${id}/sign-url${query ? `?${query}` : ""}`,
+      );
+      if (signRes.data?.signedPath) {
+        fullUrl = `${API_BASE_URL}${signRes.data.signedPath}`;
+      }
+    } catch {
+      // Fallback to unsigned path when signing endpoint is unavailable
+    }
 
     setBackendURL(fullUrl);
     setTransformError("");
@@ -352,7 +363,36 @@ const TransformImage = () => {
       setViewTab("compare");
     }
 
-    const separator = query ? "&" : "?";
+    if (removeBg) {
+      try {
+        const res = await fetch(fullUrl);
+        if (res.status === 202) {
+          const job = await res.json();
+          const pollPath = job.statusUrl;
+          for (let i = 0; i < 60; i++) {
+            await new Promise((r) => setTimeout(r, 1500));
+            const statusRes = await axiosPrivate.get(pollPath);
+            const statusData = statusRes.data;
+            if (statusData.status === "completed" && statusData.url) {
+              setTransformedImage(statusData.url);
+              return;
+            }
+            if (statusData.status === "failed") {
+              setTransforming(false);
+              setTransformError(statusData.error || "Background removal failed");
+              return;
+            }
+          }
+          setTransforming(false);
+          setTransformError("Background removal timed out");
+          return;
+        }
+      } catch {
+        // Fall back to direct image tag load
+      }
+    }
+
+    const separator = fullUrl.includes("?") ? "&" : "?";
     setTransformedImage(`${fullUrl}${separator}t=${Date.now()}`);
   };
 

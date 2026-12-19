@@ -14,6 +14,7 @@ import Navbar from "./components/Navbar";
 import UploadImage from "./pages/UploadImage";
 import HomePage from "./pages/HomePage";
 import TransformImage from "./pages/TransformImage";
+import ApiKeys from "./pages/ApiKeys";
 import { LoadProvdier } from "./context/LoadingContext";
 
 // Hello, Everyone!
@@ -73,6 +74,10 @@ const router = createBrowserRouter([
               {
                 path: "/home",
                 element: <HomePage />,
+              },
+              {
+                path: "/api-keys",
+                element: <ApiKeys />,
               },
             ],
           },

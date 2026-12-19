@@ -15,6 +15,7 @@ const Navbar = () => {
           <Link to="/images">Image</Link>
           {/* <Link to="/image/:id/transform">Transform Image</Link> */}
           <Link to="/upload-image">Upload Image</Link>
+          <Link to="/api-keys">API Keys</Link>
           <p
             className="cursor-pointer"
             onClick={async () => {

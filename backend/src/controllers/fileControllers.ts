@@ -1,16 +1,23 @@
+import crypto from "node:crypto";
+import { Readable } from "node:stream";
+import { Upload } from "@aws-sdk/lib-storage";
 import s3, { publicS3, ensureBucketExists } from "../config/s3Client";
 import { prisma } from "../lib/prisma";
 import {
   getRandomImageName,
   applyTransformations,
+  createTransformStream,
   generateHash,
   TransformValidationError,
 } from "../utils/utils";
+import { signTransformQuery } from "../utils/transformSigning";
+import { enqueueTransformJob, transformQueue } from "../queues/transformQueue";
 import { sendError, logError } from "../utils/errorHandler";
 import {
   PutObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  CopyObjectCommand,
   DeleteObjectCommand,
   ListObjectsV2Command,
   DeleteObjectsCommand,
@@ -20,9 +27,12 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import sharp from "sharp";
 import { redisClient } from "../config/redisClient";
 import {
+  ConfirmUploadRequestDto,
   DeleteImageResponseDto,
   ImageIdParamDto,
   PaginationQueryDto,
+  PresignedUploadRequestDto,
+  PresignedUploadResponseDto,
   TransformImageQueryDto,
   UploadImagesResponseDto,
   toImageDetailResponseDto,
@@ -31,12 +41,112 @@ import {
   toUploadedImageDto,
 } from "../dtos";
 import {
+  confirmUploadSchema,
   imageIdParamSchema,
   paginationQuerySchema,
+  presignedUploadSchema,
   transformQuerySchema,
 } from "../schemas";
 
 const bucketName = process.env.BUCKET_NAME!;
+const inFlightTransforms = new Map<string, Promise<string>>();
+
+/**
+ * Adds random jitter to Redis TTLs so keys cached together do not expire simultaneously.
+ */
+function withTtlJitter(baseSeconds: number, maxJitterSeconds = 120): number {
+  return baseSeconds + Math.floor(Math.random() * (maxJitterSeconds + 1));
+}
+
+function signPublicS3Url(
+  command: PutObjectCommand | GetObjectCommand,
+  expiresIn = 3600,
+): Promise<string> {
+  return getSignedUrl(
+    publicS3 as unknown as Parameters<typeof getSignedUrl>[0],
+    command as unknown as Parameters<typeof getSignedUrl>[1],
+    { expiresIn },
+  );
+}
+
+const REDIS_UNLOCK_SCRIPT = `
+  if redis.call("get", KEYS[1]) == ARGV[1] then
+    return redis.call("del", KEYS[1])
+  else
+    return 0
+  end
+`;
+
+/**
+ * Coordinates cache-miss work across multiple server instances using a Redis `SET NX EX` lock
+ * with a Lua ownership check on release.
+ */
+export async function runWithRedisLock(
+  cacheKey: string,
+  computeAndCacheUrl: () => Promise<string>,
+  options: { lockTtlSeconds?: number; maxWaitMs?: number; pollBaseMs?: number } = {},
+): Promise<string> {
+  const lockTtlSeconds = options.lockTtlSeconds ?? 15;
+  const maxWaitMs = options.maxWaitMs ?? 20_000;
+  const pollBaseMs = options.pollBaseMs ?? 50;
+  const lockKey = `lock:${cacheKey}`;
+  const token = crypto.randomUUID();
+  const deadline = Date.now() + maxWaitMs;
+
+  while (Date.now() < deadline) {
+    const acquired = await redisClient.set(lockKey, token, {
+      NX: true,
+      EX: lockTtlSeconds,
+    });
+
+    if (acquired === "OK") {
+      try {
+        const cached = await redisClient.get(cacheKey);
+        if (cached != null) {
+          return cached;
+        }
+        return await computeAndCacheUrl();
+      } finally {
+        await redisClient
+          .eval(REDIS_UNLOCK_SCRIPT, {
+            keys: [lockKey],
+            arguments: [token],
+          })
+          .catch(() => {});
+      }
+    }
+
+    const jitterMs = pollBaseMs + Math.floor(Math.random() * pollBaseMs);
+    await new Promise((resolve) => setTimeout(resolve, jitterMs));
+
+    const cached = await redisClient.get(cacheKey);
+    if (cached != null) {
+      return cached;
+    }
+  }
+
+  return computeAndCacheUrl();
+}
+
+/**
+ * Deduplicates concurrent cache-miss work for the same `cacheKey` (single-flight coalescing)
+ * so a cache stampede triggers at most one S3/Sharp/rembg pipeline per key.
+ */
+export async function coalesceTransform(
+  cacheKey: string,
+  computeUrl: () => Promise<string>,
+): Promise<string> {
+  const existing = inFlightTransforms.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+
+  const promise = computeUrl().finally(() => {
+    inFlightTransforms.delete(cacheKey);
+  });
+  inFlightTransforms.set(cacheKey, promise);
+  return promise;
+}
 
 const ALLOWED_IMAGE_FORMATS = new Set(["jpeg", "png", "webp", "gif"]);
 
@@ -114,6 +224,123 @@ export const uploadFiles = async (req: Request, res: Response) => {
   return res.status(200).json(responseBody);
 };
 
+const PRESIGNED_UPLOAD_TTL_SECONDS = 300;
+const MAX_DIRECT_UPLOAD_BYTES = 15 * 1024 * 1024;
+
+export const requestPresignedUploadUrl = async (req: Request, res: Response) => {
+  try {
+    const { contentType, sizeBytes } =
+      (res.locals.validated?.body as PresignedUploadRequestDto | undefined) ??
+      presignedUploadSchema.parse(req.body ?? {});
+
+    await ensureBucketExists();
+
+    const imageKey = `quarantine/${getRandomImageName()}`;
+    const putCommand = new PutObjectCommand({
+      Bucket: bucketName,
+      Key: imageKey,
+      ContentType: contentType,
+      ContentLength: sizeBytes,
+    });
+
+    const uploadUrl = await signPublicS3Url(putCommand, PRESIGNED_UPLOAD_TTL_SECONDS);
+
+    const responseDto: PresignedUploadResponseDto = {
+      uploadUrl,
+      imageKey,
+      expiresIn: PRESIGNED_UPLOAD_TTL_SECONDS,
+    };
+    return res.status(200).json(responseDto);
+  } catch (err) {
+    logError("Presigned upload URL", err);
+    return sendError(res, 500, "PRESIGN_UPLOAD_FAILED", "Failed to generate upload URL");
+  }
+};
+
+export const confirmDirectUpload = async (req: Request, res: Response) => {
+  try {
+    const { imageKey } =
+      (res.locals.validated?.body as ConfirmUploadRequestDto | undefined) ??
+      confirmUploadSchema.parse(req.body ?? {});
+
+    const foundUser = await prisma.user.findFirst({
+      where: { email: req.user!.email },
+    });
+    if (!foundUser) {
+      return sendError(res, 404, "USER_NOT_FOUND", "User not found");
+    }
+
+    let headResult;
+    try {
+      headResult = await s3.send(
+        new HeadObjectCommand({ Bucket: bucketName, Key: imageKey }),
+      );
+    } catch {
+      return sendError(res, 404, "UPLOAD_NOT_FOUND", "Uploaded object not found in storage");
+    }
+
+    if ((headResult.ContentLength ?? 0) > MAX_DIRECT_UPLOAD_BYTES) {
+      await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: imageKey })).catch(() => {});
+      return sendError(res, 400, "FILE_TOO_LARGE", "Uploaded file exceeds 15 MB limit");
+    }
+
+    // [WHY]: Direct-to-S3 uploads bypass Express/Multer, so an attacker could upload spoofed bytes
+    //        (e.g. evil.html with image/jpeg Content-Type). Inspecting the first 64 KB via Sharp
+    //        verifies real image magic bytes before registering the object in MySQL.
+    try {
+      const obj = await s3.send(
+        new GetObjectCommand({
+          Bucket: bucketName,
+          Key: imageKey,
+          Range: "bytes=0-65535",
+        }),
+      );
+      const headerBytes = obj.Body ? Buffer.from(await obj.Body.transformToByteArray()) : Buffer.alloc(0);
+      const metadata = await sharp(headerBytes).metadata();
+      if (!metadata.format || !ALLOWED_IMAGE_FORMATS.has(metadata.format)) {
+        throw new Error(`Unsupported image format: ${metadata.format ?? "unknown"}`);
+      }
+    } catch (err) {
+      logError("Direct upload validation", err);
+      await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: imageKey })).catch(() => {});
+      return sendError(
+        res,
+        400,
+        "INVALID_IMAGE",
+        "Uploaded file is not a valid JPEG, PNG, WEBP, or GIF image",
+      );
+    }
+
+    let finalKey = imageKey;
+    if (imageKey.startsWith("quarantine/")) {
+      finalKey = `image/${imageKey.slice("quarantine/".length)}`;
+      await s3.send(
+        new CopyObjectCommand({
+          Bucket: bucketName,
+          CopySource: `${bucketName}/${imageKey}`,
+          Key: finalKey,
+        }),
+      );
+      await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: imageKey })).catch(() => {});
+    }
+
+    const created = await prisma.images.create({
+      data: { image_id: finalKey, user_id: foundUser.id },
+    });
+
+    await redisClient.incr(`galleryCacheVersion:${foundUser.id}`);
+
+    const responseBody: UploadImagesResponseDto = {
+      uploadedFiles: [toUploadedImageDto(created)],
+      message: "Successfully uploaded 1 image(s)",
+    };
+    return res.status(201).json(responseBody);
+  } catch (err) {
+    logError("Confirm direct upload", err);
+    return sendError(res, 500, "CONFIRM_UPLOAD_FAILED", "Failed to confirm upload");
+  }
+};
+
 export const viewFiles = async (req: Request, res: Response) => {
   const foundUser = await prisma.user.findFirst({
     where: { email: req.user!.email },
@@ -156,7 +383,7 @@ export const viewFiles = async (req: Request, res: Response) => {
       };
 
       const command = new GetObjectCommand(getObjectParams);
-      const url = await getSignedUrl(publicS3, command, { expiresIn: 3600 });
+      const url = await signPublicS3Url(command, 3600);
 
       return toImageWithUrlDto(image, url);
     }),
@@ -170,7 +397,7 @@ export const viewFiles = async (req: Request, res: Response) => {
   );
 
   await redisClient.set(cacheKey, JSON.stringify(responseBody), {
-    EX: 900,
+    EX: withTtlJitter(900),
   });
 
   return res.status(200).json(responseBody);
@@ -207,17 +434,116 @@ export const viewFile = async (req: Request, res: Response) => {
     };
 
     const command = new GetObjectCommand(getObjectParams);
-    const url = await getSignedUrl(publicS3, command, { expiresIn: 3600 });
+    const url = await signPublicS3Url(command, 3600);
 
     const responseDto = toImageDetailResponseDto(image, url);
 
     // Expire cache before the 3600s pre-signed URL expires
-    await redisClient.set(cacheKey, JSON.stringify(responseDto), { EX: 900 });
+    await redisClient.set(cacheKey, JSON.stringify(responseDto), {
+      EX: withTtlJitter(900),
+    });
 
     return res.status(200).json(responseDto);
   } else {
     return sendError(res, 404, "IMAGE_NOT_FOUND", "Image not found");
   }
+};
+
+export const getTransformJobStatus = async (req: Request, res: Response) => {
+  const jobId = String(req.params.jobId || "").trim();
+  if (!jobId) {
+    return sendError(res, 400, "INVALID_JOB_ID", "Invalid jobId");
+  }
+
+  const job = await transformQueue.getJob(jobId);
+  if (!job) {
+    return sendError(res, 404, "JOB_NOT_FOUND", "Transform job not found");
+  }
+  if (job.data.userId !== req.user!.id) {
+    return sendError(res, 403, "FORBIDDEN_JOB_ACCESS", "You do not own this transform job");
+  }
+
+  const state = await job.getState();
+  if (state === "completed") {
+    return res.status(200).json({
+      jobId: job.id,
+      status: "completed",
+      url: job.returnvalue?.url,
+    });
+  }
+
+  if (state === "failed") {
+    return res.status(200).json({
+      jobId: job.id,
+      status: "failed",
+      error: job.failedReason || "Transform job failed",
+    });
+  }
+
+  return res.status(200).json({
+    jobId: job.id,
+    status: state === "active" ? "processing" : "queued",
+  });
+};
+
+export const signTransformUrl = async (req: Request, res: Response) => {
+  const { id: imageId } =
+    (res.locals.validated?.params as ImageIdParamDto | undefined) ??
+    imageIdParamSchema.parse(req.params);
+  const query =
+    (res.locals.validated?.query as TransformImageQueryDto | undefined) ??
+    transformQuerySchema.parse(req.query);
+
+  const foundUser = await prisma.user.findFirst({
+    where: { email: req.user!.email },
+  });
+  if (!foundUser) {
+    return sendError(res, 404, "USER_NOT_FOUND", "User not found");
+  }
+
+  const ownedImage = await prisma.images.findFirst({
+    where: { id: imageId, user_id: foundUser.id },
+  });
+  if (!ownedImage) {
+    return sendError(res, 404, "IMAGE_NOT_FOUND", "Image not found");
+  }
+
+  const rawQuery: Record<string, string | number | boolean | undefined> = {
+    w: query.w,
+    h: query.h,
+    crop_w: query.crop_w,
+    crop_h: query.crop_h,
+    crop_x: query.crop_x,
+    crop_y: query.crop_y,
+    rotate: query.rotate,
+    format: query.format,
+    gray: query.gray ? "true" : undefined,
+    sepia: query.sepia ? "true" : undefined,
+    remove_bg: query.remove_bg ? "true" : undefined,
+  };
+
+  const secret = process.env.TRANSFORM_SIGNING_SECRET;
+  if (!secret) {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(rawQuery)) {
+      if (v !== undefined && v !== "") params.append(k, String(v));
+    }
+    const qs = params.toString();
+    return res.status(200).json({
+      signedPath: `/image/${imageId}/transform${qs ? `?${qs}` : ""}`,
+    });
+  }
+
+  const { queryString } = signTransformQuery({
+    imageId,
+    query: rawQuery,
+    expiresInSeconds: 3600,
+    secret,
+  });
+
+  return res.status(200).json({
+    signedPath: `/image/${imageId}/transform?${queryString}`,
+  });
 };
 
 export const transformImage = async (req: Request, res: Response) => {
@@ -273,66 +599,118 @@ export const transformImage = async (req: Request, res: Response) => {
 
     const cacheKey = `image/${requiredImage.image_id.slice(6)}/${generateHash(requiredImage.image_id, transformations)}`;
     const getImageFromCache = await redisClient.get(cacheKey);
-    
+
     if (getImageFromCache != null) {
       return res.redirect(getImageFromCache);
     }
 
-    try {
-      const headCommand = new HeadObjectCommand({
-        Bucket: bucketName,
-        Key: cacheKey,
-      });
-      await s3.send(headCommand);
-      const command = new GetObjectCommand({
-        Bucket: bucketName,
-        Key: cacheKey,
-        ResponseContentDisposition: "inline",
-      });
-      const url = await getSignedUrl(publicS3, command, { expiresIn: 3600 });
-      
-      await redisClient.set(cacheKey, url, { EX: 3600 });
-      return res.redirect(url);
-    } catch (err) {
-      // Continue
-    }
+    const url = await coalesceTransform(cacheKey, () =>
+      runWithRedisLock(cacheKey, async () => {
+        try {
+          const headCommand = new HeadObjectCommand({
+            Bucket: bucketName,
+            Key: cacheKey,
+          });
+          await s3.send(headCommand);
+          const command = new GetObjectCommand({
+            Bucket: bucketName,
+            Key: cacheKey,
+            ResponseContentDisposition: "inline",
+          });
+          const existingUrl = await signPublicS3Url(command, 3600);
 
-    const command = new GetObjectCommand({
-      Bucket: bucketName,
-      Key: requiredImage.image_id,
-    });
+          await redisClient.set(cacheKey, existingUrl, { EX: withTtlJitter(3000, 300) });
+          return existingUrl;
+        } catch (err) {
+          // Continue to Tier 3 transform generation on S3 HeadObject miss
+        }
 
-    const response = await s3.send(command);
+        if (transformations.remove_bg) {
+          const job = await enqueueTransformJob({
+            userId: requiredImage.user_id,
+            imageId,
+            imageKey: requiredImage.image_id,
+            cacheKey,
+            transformations,
+          });
+          return `__ASYNC_JOB__:${job.id!}`;
+        }
 
-    if (!response.Body) {
-      return res.status(500).json({ error: "Failed to fetch image" });
-    }
+        const command = new GetObjectCommand({
+          Bucket: bucketName,
+          Key: requiredImage.image_id,
+        });
 
-    const byteArray = await response.Body.transformToByteArray();
-    const imageBuffer = Buffer.from(byteArray);
+        const response = await s3.send(command);
 
-    const { finalBuffer, outputFormat } = await applyTransformations(
-      imageBuffer,
-      transformations,
+        if (!response.Body) {
+          throw new Error("Failed to fetch image");
+        }
+
+        if (!transformations.remove_bg && !transformations.crop && response.Body instanceof Readable) {
+          const { transformStream, outputFormat } = createTransformStream(
+            transformations,
+            response.ContentType,
+          );
+          const bodyStream = response.Body.pipe(transformStream);
+
+          const upload = new Upload({
+            client: s3 as unknown as ConstructorParameters<typeof Upload>[0]["client"],
+            params: {
+              Bucket: bucketName,
+              Key: cacheKey,
+              Body: bodyStream,
+              ContentType: `image/${outputFormat}`,
+              CacheControl: "public, max-age=31536000, immutable",
+            },
+          });
+          await upload.done();
+        } else {
+          const byteArray = await response.Body.transformToByteArray();
+          const imageBuffer = Buffer.from(byteArray);
+
+          const { finalBuffer, outputFormat } = await applyTransformations(
+            imageBuffer,
+            transformations,
+          );
+
+          await s3.send(
+            new PutObjectCommand({
+              Bucket: bucketName,
+              Key: cacheKey,
+              Body: finalBuffer,
+              ContentType: `image/${outputFormat}`,
+              CacheControl: "public, max-age=31536000, immutable",
+            }),
+          );
+        }
+
+        const cloudfrontUrl = process.env.CLOUDFRONT_URL?.replace(/\/+$/, "");
+        if (cloudfrontUrl) {
+          const cdnUrl = `${cloudfrontUrl}/${cacheKey}`;
+          await redisClient.set(cacheKey, cdnUrl, { EX: withTtlJitter(3000, 300) });
+          return cdnUrl;
+        }
+
+        const getCommand = new GetObjectCommand({
+          Bucket: bucketName,
+          Key: cacheKey,
+        });
+        const generatedUrl = await signPublicS3Url(getCommand, 3600);
+
+        await redisClient.set(cacheKey, generatedUrl, { EX: withTtlJitter(3000, 300) });
+        return generatedUrl;
+      }),
     );
 
-    const putCommandParams = {
-      Bucket: bucketName,
-      Key: cacheKey,
-      Body: finalBuffer,
-      ContentType: `image/${outputFormat}`,
-    };
-
-    const putCommand = new PutObjectCommand(putCommandParams);
-    await s3.send(putCommand);
-
-    const getCommand = new GetObjectCommand({
-      Bucket: bucketName,
-      Key: cacheKey,
-    });
-    const url = await getSignedUrl(publicS3, getCommand, { expiresIn: 3600 });
-    
-    await redisClient.set(cacheKey, url, { EX: 3600 });
+    if (typeof url === "string" && url.startsWith("__ASYNC_JOB__:")) {
+      const jobId = url.slice("__ASYNC_JOB__:".length);
+      return res.status(202).json({
+        jobId,
+        status: "processing",
+        statusUrl: `/image/jobs/${encodeURIComponent(jobId)}`,
+      });
+    }
 
     return res.redirect(url);
   } catch (err) {

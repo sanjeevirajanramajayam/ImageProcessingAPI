@@ -15,3 +15,27 @@ export const transformLimiter = rateLimit({
     return !req.path.includes("/transform");
   },
 });
+
+export const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  message: {
+    error: "RATE_LIMIT_EXCEEDED",
+    code: "AUTH_RATE_LIMIT_EXCEEDED",
+    message: "Too many authentication attempts. Please try again later.",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+export const apiActionLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  message: {
+    error: "RATE_LIMIT_EXCEEDED",
+    code: "API_RATE_LIMIT_EXCEEDED",
+    message: "Too many API requests. Please try again later.",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});

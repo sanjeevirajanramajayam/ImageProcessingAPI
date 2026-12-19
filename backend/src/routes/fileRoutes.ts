@@ -2,17 +2,24 @@ import express from "express";
 import multer from "multer";
 import {
   transformImage,
+  signTransformUrl,
+  getTransformJobStatus,
   uploadFiles,
+  requestPresignedUploadUrl,
+  confirmDirectUpload,
   viewFile,
   viewFiles,
   deleteImage,
 } from "../controllers/fileControllers";
 import verifyJWT from "./../middleware/verifyJWT";
-import { transformLimiter } from "../middleware/rateLimiter";
+import { apiActionLimiter, transformLimiter } from "../middleware/rateLimiter";
 import { validateRequest } from "../middleware/validateRequest";
+import { verifyTransformSignatureMiddleware } from "../middleware/verifyTransformSignature";
 import {
+  confirmUploadSchema,
   imageIdParamSchema,
   paginationQuerySchema,
+  presignedUploadSchema,
   transformQuerySchema,
 } from "../schemas";
 
@@ -49,15 +56,36 @@ const upload = multer({
 const router = express.Router();
 
 router.post("/upload", verifyJWT, upload.array("file"), uploadFiles);
+router.post(
+  "/upload-url",
+  verifyJWT,
+  apiActionLimiter,
+  validateRequest({ body: presignedUploadSchema }),
+  requestPresignedUploadUrl,
+);
+router.post(
+  "/confirm-upload",
+  verifyJWT,
+  validateRequest({ body: confirmUploadSchema }),
+  confirmDirectUpload,
+);
 router.get(
   "/get-user-images",
   verifyJWT,
   validateRequest({ query: paginationQuerySchema }),
   viewFiles,
 );
+router.get("/jobs/:jobId", verifyJWT, getTransformJobStatus);
+router.get(
+  "/:id/sign-url",
+  verifyJWT,
+  validateRequest({ params: imageIdParamSchema, query: transformQuerySchema }),
+  signTransformUrl,
+);
 router.get(
   "/:id/transform",
   transformLimiter,
+  verifyTransformSignatureMiddleware,
   validateRequest({ params: imageIdParamSchema, query: transformQuerySchema }),
   transformImage,
 );

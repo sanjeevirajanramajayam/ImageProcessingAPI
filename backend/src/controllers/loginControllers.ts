@@ -3,6 +3,8 @@ import { Request, Response } from "express";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcrypt";
 import { sendError, logError } from "../utils/errorHandler";
+import { hashToken } from "../middleware/verifyJWT";
+import { redisClient } from "../config/redisClient";
 import {
   LoginRequestDto,
   RegisterRequestDto,
@@ -98,9 +100,12 @@ export const loginUser = async (req: Request, res: Response) => {
       expiresIn: "1d",
     });
 
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { refreshToken: refreshToken },
+    await prisma.refreshSession.create({
+      data: {
+        tokenHash: hashToken(refreshToken),
+        userId: user.id,
+        expiresAt: new Date(Date.now() + REFRESH_COOKIE_MAX_AGE_MS),
+      },
     });
 
     res.cookie("jwt", refreshToken, {
@@ -118,24 +123,20 @@ export const loginUser = async (req: Request, res: Response) => {
 };
 
 export const logoutUser = async (req: Request, res: Response) => {
+  const authHeader = req.headers["authorization"];
+  const accessToken = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : null;
+  if (accessToken) {
+    await redisClient.set(`revokedJwt:${hashToken(accessToken)}`, "1", { EX: 900 });
+  }
+
   const cookies = req.cookies;
-
-  if (!cookies.jwt) {
+  if (!cookies?.jwt) {
     return res.sendStatus(204);
   }
 
-  const refreshToken = req.cookies.jwt;
-
-  const foundUser = await prisma.user.findFirst({ where: { refreshToken } });
-
-  if (!foundUser) {
-    res.clearCookie("jwt", getRefreshCookieOptions());
-    return res.sendStatus(204);
-  }
-
-  await prisma.user.update({
-    where: { email: foundUser.email },
-    data: { refreshToken: null },
+  const refreshToken = cookies.jwt;
+  await prisma.refreshSession.deleteMany({
+    where: { tokenHash: hashToken(refreshToken) },
   });
   res.clearCookie("jwt", getRefreshCookieOptions());
 

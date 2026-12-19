@@ -21,8 +21,10 @@ model User {
   // [WHY]: Prisma's default MySQL String maps to VARCHAR(191), which JWTs with longer emails exceed.
   // [HOW]: Map refreshToken to TEXT so arbitrarily sized signed refresh tokens persist without truncation.
   // [INVARIANTS/WHEN]: Holds null when logged out or any valid signed JWT on login.
-  refreshToken String?  @db.Text
-  images       Images[]
+  refreshToken    String?          @db.Text
+  images          Images[]
+  apiClients      ApiClient[]
+  refreshSessions RefreshSession[]
 }
 
 model Images {
@@ -30,4 +32,24 @@ model Images {
   image_id     String
   user_id      Int
   uploadedUser User   @relation(fields: [user_id], references: [id])
+}
+
+model ApiClient {
+  id            Int      @id @default(autoincrement())
+  name          String   @default("Default Key")
+  apiKey        String   @unique
+  signingSecret String
+  userId        Int
+  createdAt     DateTime @default(now())
+  user          User     @relation(fields: [userId], references: [id])
+}
+
+
+model RefreshSession {
+  id        Int      @id @default(autoincrement())
+  tokenHash String   @unique
+  userId    Int
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }

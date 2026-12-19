@@ -24,7 +24,7 @@ let isShuttingDown = false;
 
 async function gracefulShutdown(signal: string, exitCode = 0) {
   // [WHY]: Container orchestrators send SIGTERM on stop/deploy. Exiting immediately aborts
-  //        in-flight uploads/transforms and leaks open MariaDB and Redis connections.
+  //        in-flight uploads/transforms and leaks open MySQL and Redis connections.
   // [HOW]: Stop accepting new connections via server.close(), drain Prisma and Redis cleanly,
   //        and arm an unref'd timeout fallback so hung sockets cannot stall shutdown forever.
   // [INVARIANTS/WHEN]: Guarded by `isShuttingDown` so repeated signals execute cleanup at most once.

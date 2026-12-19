@@ -1,7 +1,10 @@
 import { z } from "zod";
 import {
+  AllowedUploadMimeType,
+  ConfirmUploadRequestDto,
   ImageIdParamDto,
   PaginationQueryDto,
+  PresignedUploadRequestDto,
   TransformImageQueryDto,
 } from "../dtos";
 import { MAX_IMAGE_DIMENSION } from "../utils/utils";
@@ -222,3 +225,44 @@ export const transformQuerySchema: z.ZodType<TransformImageQueryDto> = z
       remove_bg: raw.remove_bg === "true" || raw.remove_bg === true,
     };
   });
+
+
+const ALLOWED_UPLOAD_MIME_TYPES = [
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+] as const;
+const MAX_UPLOAD_SIZE_BYTES = 15 * 1024 * 1024;
+const IMAGE_KEY_REGEX = /^(image|quarantine)\/[a-f0-9]{64}$/;
+
+/**
+ * Zod schema validating `POST /image/upload-url` requests.
+ */
+export const presignedUploadSchema: z.ZodType<PresignedUploadRequestDto> = z.object({
+  contentType: z
+    .string({ error: "contentType is required" })
+    .trim()
+    .toLowerCase()
+    .refine(
+      (val): val is AllowedUploadMimeType =>
+        (ALLOWED_UPLOAD_MIME_TYPES as readonly string[]).includes(val),
+      { message: "Invalid file type. Only JPEG, PNG, WEBP, and GIF images are allowed." },
+    ),
+  sizeBytes: z
+    .number({ error: "sizeBytes must be a number" })
+    .int("sizeBytes must be an integer")
+    .min(1, "File cannot be empty")
+    .max(MAX_UPLOAD_SIZE_BYTES, "File size cannot exceed 15 MB"),
+});
+
+/**
+ * Zod schema validating `POST /image/confirm-upload` requests.
+ */
+export const confirmUploadSchema: z.ZodType<ConfirmUploadRequestDto> = z.object({
+  imageKey: z
+    .string({ error: "imageKey is required" })
+    .trim()
+    .regex(IMAGE_KEY_REGEX, "Invalid imageKey format"),
+});

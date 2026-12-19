@@ -1,12 +1,73 @@
 import crypto from 'crypto'
 import sharp from 'sharp'
-import { execFile } from 'child_process'
-import { promisify } from 'util'
+import { ChildProcessWithoutNullStreams, spawn } from 'child_process'
+import readline from 'readline'
 import path from 'path'
 import fs from 'fs'
 import os from 'os'
 
-const execFileAsync = promisify(execFile)
+class PersistentRembgWorker {
+    private proc: ChildProcessWithoutNullStreams | null = null;
+    private queue: Array<{
+        input: string;
+        output: string;
+        resolve: () => void;
+        reject: (err: Error) => void;
+    }> = [];
+    private current: {
+        resolve: () => void;
+        reject: (err: Error) => void;
+    } | null = null;
+
+    private ensureProcess() {
+        if (this.proc && !this.proc.killed) return;
+        const scriptPath = path.resolve(process.cwd(), 'scripts/remove_bg_worker.py');
+        const pythonBin = process.env.PYTHON_BIN || 'python';
+        this.proc = spawn(pythonBin, [scriptPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+
+        const rl = readline.createInterface({ input: this.proc.stdout });
+        rl.on('line', (line) => {
+            const active = this.current;
+            this.current = null;
+            if (active) {
+                try {
+                    const parsed = JSON.parse(line);
+                    if (parsed.ok) active.resolve();
+                    else active.reject(new Error(parsed.error || 'rembg worker error'));
+                } catch (e: any) {
+                    active.reject(new Error(`Invalid rembg worker output: ${e?.message || line}`));
+                }
+            }
+            this.flush();
+        });
+
+        this.proc.on('exit', (code) => {
+            this.proc = null;
+            if (this.current) {
+                this.current.reject(new Error(`rembg worker exited with code ${code}`));
+                this.current = null;
+            }
+            this.flush();
+        });
+    }
+
+    private flush() {
+        if (this.current || this.queue.length === 0) return;
+        this.ensureProcess();
+        const next = this.queue.shift()!;
+        this.current = { resolve: next.resolve, reject: next.reject };
+        this.proc!.stdin.write(JSON.stringify({ input: next.input, output: next.output }) + '\n');
+    }
+
+    run(input: string, output: string): Promise<void> {
+        return new Promise((resolve, reject) => {
+            this.queue.push({ input, output, resolve, reject });
+            this.flush();
+        });
+    }
+}
+
+const rembgWorker = new PersistentRembgWorker();
 
 export const MAX_IMAGE_DIMENSION = 4096;
 
@@ -64,13 +125,7 @@ export const applyTransformations = async (imageBuffer: Buffer, transformations:
         const tmpOutput = path.join(tmpDir, `rembg_out_${jobId}.png`)
         try {
             await fs.promises.writeFile(tmpInput, imageBuffer)
-
-            const scriptPath = path.resolve(process.cwd(), 'scripts/remove_bg.py')
-            const pythonBin = process.env.PYTHON_BIN || 'python'
-            await execFileAsync(pythonBin, [scriptPath, tmpInput, tmpOutput], {
-                timeout: 120_000
-            })
-
+            await rembgWorker.run(tmpInput, tmpOutput)
             imageBuffer = await fs.promises.readFile(tmpOutput)
         } catch (err) {
             throw new Error("Background removal failed: " + err);
@@ -185,6 +240,77 @@ export const applyTransformations = async (imageBuffer: Buffer, transformations:
     const finalBuffer = await image.toBuffer()
 
     return { finalBuffer, outputFormat }
+}
+
+/**
+ * Builds a streaming Sharp transform pipeline for operations that don't require full-buffer
+ * metadata pre-checks (`crop`) or external disk subprocesses (`remove_bg`).
+ */
+export function createTransformStream(
+    transformations: any,
+    sourceContentType?: string,
+) {
+    const { resize, rotate, format, filters } = transformations || {};
+    let image = sharp();
+
+    if (rotate !== undefined) {
+        const angle = Number(rotate);
+        if (Number.isFinite(angle) && angle % 360 !== 0) {
+            image = image.rotate(angle);
+        }
+    }
+
+    if (resize) {
+        const width = resize.width !== undefined ? Number(resize.width) : undefined;
+        const height = resize.height !== undefined ? Number(resize.height) : undefined;
+        if (
+            (width !== undefined && (!Number.isInteger(width) || width < 1 || width > MAX_IMAGE_DIMENSION)) ||
+            (height !== undefined && (!Number.isInteger(height) || height < 1 || height > MAX_IMAGE_DIMENSION))
+        ) {
+            throw new TransformValidationError(
+                `Resize dimensions must be integers between 1 and ${MAX_IMAGE_DIMENSION}px`,
+                "INVALID_DIMENSIONS",
+            );
+        }
+        if (width !== undefined || height !== undefined) {
+            image = image.resize(width, height);
+        }
+    }
+
+    if (filters?.grayscale === true) {
+        image = image.grayscale();
+    }
+
+    if (filters?.sepia === true) {
+        image = image
+            .modulate({ saturation: 0.5 })
+            .tint({ r: 112, g: 66, b: 20 });
+    }
+
+    const inferredFormat = sourceContentType?.replace(/^image\//i, "").toLowerCase();
+    let outputFormat =
+        inferredFormat && ["jpeg", "jpg", "png", "webp"].includes(inferredFormat)
+            ? inferredFormat === "jpg"
+                ? "jpeg"
+                : inferredFormat
+            : "jpeg";
+
+    if (format) {
+        const f = String(format).toLowerCase();
+        if (["jpeg", "jpg", "png", "webp"].includes(f)) {
+            outputFormat = f === "jpg" ? "jpeg" : f;
+        }
+    }
+
+    if (outputFormat === "jpeg") {
+        image = image.jpeg({ quality: 80 });
+    } else if (outputFormat === "png") {
+        image = image.png();
+    } else if (outputFormat === "webp") {
+        image = image.webp();
+    }
+
+    return { transformStream: image, outputFormat };
 }
 
 function toNormalizedNumber(value: unknown): number | null {

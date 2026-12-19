@@ -6,6 +6,7 @@ import fileRoutes from "./routes/fileRoutes";
 import userRoutes from "./routes/userRoutes";
 import refreshRoutes from "./routes/refreshRoutes";
 import systemRoutes from "./routes/systemRoutes";
+import apiKeyRoutes from "./routes/apiKeyRoutes";
 import cors from "cors";
 import helmet from "helmet";
 import morgan from "morgan";
@@ -37,6 +38,7 @@ app.use("/image", fileRoutes);
 app.use("/", refreshRoutes);
 app.use("/", userRoutes);
 app.use("/system", systemRoutes);
+app.use("/api-keys", apiKeyRoutes);
 
 app.use(
   (

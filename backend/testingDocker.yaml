@@ -1,10 +1,15 @@
 services:
   test-db:
-    image: mariadb:10.6
+    image: mysql:8.4
     container_name: mysql-db
     environment:
-      MARIADB_ROOT_PASSWORD: test
-      MARIADB_DATABASE: imageprocessing
+      MYSQL_ROOT_PASSWORD: test
+      MYSQL_DATABASE: imageprocessing
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-ptest"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
     ports:
       - "3307:3306"
     tmpfs:
@@ -14,5 +19,10 @@ services:
   test-cache:
     image: redis:7-alpine
     container_name: redis-cache
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
     ports:
       - "6379:6379"
