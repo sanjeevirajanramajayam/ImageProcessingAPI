@@ -6,8 +6,9 @@
   "scripts": {
     "dev": "nodemon --exec npx tsx ./src/server.ts",
     "worker": "tsx ./src/worker.ts",
+    "worker:prod": "node dist/worker.js",
     "typecheck": "tsc --noEmit",
-    "build": "prisma generate && tsc --noEmit && esbuild src/server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.js --sourcemap",
+    "build": "prisma generate && tsc --noEmit && esbuild src/server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.js --sourcemap && esbuild src/worker.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/worker.js --sourcemap",
     "start": "node dist/server.js",
     "test": "docker compose -f testingDocker.yaml up -d --wait && dotenv -e .env.test -- prisma db push && dotenv -e .env.test -- prisma generate && dotenv -e .env.test -- vitest run && docker compose -f testingDocker.yaml down"
   },

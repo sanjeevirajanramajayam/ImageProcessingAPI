@@ -67,9 +67,9 @@ services:
   worker:
     build:
       context: ./backend
-      target: production
+      target: worker
     container_name: image-worker
-    command: npm run worker
+    command: npm run worker:prod
     env_file:
       - path: ./backend/.env
         required: false

@@ -24,6 +24,9 @@ class PersistentRembgWorker {
         const scriptPath = path.resolve(process.cwd(), 'scripts/remove_bg_worker.py');
         const pythonBin = process.env.PYTHON_BIN || 'python';
         this.proc = spawn(pythonBin, [scriptPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+        this.proc.stderr.on('data', (chunk) => {
+            console.error('[rembg]', chunk.toString().trim());
+        });
 
         const rl = readline.createInterface({ input: this.proc.stdout });
         rl.on('line', (line) => {
@@ -85,180 +88,47 @@ export class TransformValidationError extends Error {
 
 export const getRandomImageName = (bytes = 32) => crypto.randomBytes(bytes).toString('hex');
 
-export const applyTransformations = async (imageBuffer: Buffer, transformations: any) => {
-    const initialMetadata = await sharp(imageBuffer).metadata()
+const FORMAT_ENCODERS: Record<string, (img: sharp.Sharp) => sharp.Sharp> = {
+    jpeg: (img) => img.jpeg({ quality: 80 }),
+    png: (img) => img.png(),
+    webp: (img) => img.webp(),
+};
 
-    const {
-        resize,
-        crop,
-        rotate,
-        format,
-        filters,
-        remove_bg
-    } = transformations || {}
-
-    // [WHY]: Applying rotate() first ensures subsequent crop coordinates and AI background
-    //        segmentation operate on the upright image orientation matching the UI preview.
-    //        Materializing an intermediate lossless PNG avoids Sharp/libvips single-pipeline
-    //        extract-before-rotate ordering quirks and prevents double-JPEG compression loss.
-    // [HOW]: If rotate is a non-zero finite angle, rotate `imageBuffer` first and re-read metadata
-    //        so `imgWidth`/`imgHeight` reflect the oriented canvas before crop validation.
-    // [INVARIANTS/WHEN]: `imgWidth` and `imgHeight` always match the oriented dimensions seen by crop.
-    if (rotate !== undefined) {
-        const angle = Number(rotate)
-        if (Number.isFinite(angle) && angle % 360 !== 0) {
-            imageBuffer = await sharp(imageBuffer)
-                .rotate(angle)
-                .png({ compressionLevel: 1 })
-                .toBuffer()
-        }
-    }
-
-    if (remove_bg === true) {
-        const tmpDir = os.tmpdir()
-        // [WHY]: Using Date.now() for temp filenames collides when two remove_bg requests arrive
-        //        within the same millisecond, corrupting or overwriting each other's image buffers.
-        // [HOW]: Generate a CSPRNG UUID v4 via crypto.randomUUID() per invocation for input/output paths.
-        // [INVARIANTS/WHEN]: Each concurrent rembg subprocess owns isolated temp files, unlinked in finally.
-        const jobId = crypto.randomUUID()
-        const tmpInput = path.join(tmpDir, `rembg_in_${jobId}.png`)
-        const tmpOutput = path.join(tmpDir, `rembg_out_${jobId}.png`)
-        try {
-            await fs.promises.writeFile(tmpInput, imageBuffer)
-            await rembgWorker.run(tmpInput, tmpOutput)
-            imageBuffer = await fs.promises.readFile(tmpOutput)
-        } catch (err) {
-            throw new Error("Background removal failed: " + err);
-        } finally {
-            fs.promises.unlink(tmpInput).catch(() => {})
-            fs.promises.unlink(tmpOutput).catch(() => {})
-        }
-    }
-
-    if (!imageBuffer || imageBuffer.length === 0) {
-        throw new Error("Invalid image buffer")
-    }
-
-    const orientedMetadata = await sharp(imageBuffer).metadata()
-    const imgWidth = orientedMetadata.width ?? 0
-    const imgHeight = orientedMetadata.height ?? 0
-
-    let image = sharp(imageBuffer)
-
-    if (crop) {
-        const width = Number(crop.width)
-        const height = Number(crop.height)
-        const x = Number(crop.x)
-        const y = Number(crop.y)
-
-        // [WHY]: Sharp's extract() throws an unhandled libvips error when coordinates exceed
-        //        image dimensions or are non-integers, which previously surfaced as HTTP 500.
-        // [HOW]: Enforce integer bounds against oriented metadata dimensions and throw a typed
-        //        TransformValidationError (HTTP 400) when invalid.
-        // [INVARIANTS/WHEN]: Only strictly in-bounds positive integer rectangles reach sharp.extract().
-        if (
-            Number.isInteger(width) &&
-            Number.isInteger(height) &&
-            Number.isInteger(x) &&
-            Number.isInteger(y) &&
-            width > 0 &&
-            height > 0 &&
-            x >= 0 &&
-            y >= 0 &&
-            x + width <= imgWidth &&
-            y + height <= imgHeight
-        ) {
-            image = image.extract({
-                left: x,
-                top: y,
-                width,
-                height
-            })
-        } else {
-            throw new TransformValidationError(
-                `Invalid crop dimensions for image (${imgWidth}x${imgHeight})`,
-                "INVALID_CROP_DIMENSIONS",
-            )
-        }
-    }
-
-    if (resize) {
-        const width = resize.width !== undefined ? Number(resize.width) : undefined
-        const height = resize.height !== undefined ? Number(resize.height) : undefined
-
-        // [WHY]: Unbounded resize dimensions (e.g. w=1000000) cause Sharp/libvips to allocate
-        //        excessive memory and risk OOM DoS on the backend process.
-        // [HOW]: Enforce 1..MAX_IMAGE_DIMENSION (4096px) on provided width/height before resize().
-        // [INVARIANTS/WHEN]: Any defined dimension is a finite integer within [1, 4096].
-        if (
-            (width !== undefined && (!Number.isInteger(width) || width < 1 || width > MAX_IMAGE_DIMENSION)) ||
-            (height !== undefined && (!Number.isInteger(height) || height < 1 || height > MAX_IMAGE_DIMENSION))
-        ) {
-            throw new TransformValidationError(
-                `Resize dimensions must be integers between 1 and ${MAX_IMAGE_DIMENSION}px`,
-                "INVALID_DIMENSIONS",
-            )
-        }
-
-        if (width !== undefined || height !== undefined) {
-            image = image.resize(width, height)
-        }
-    }
-
-    if (filters?.grayscale === true) {
-        image = image.grayscale()
-    }
-
-    if (filters?.sepia === true) {
-        image = image
-            .modulate({ saturation: 0.5 })
-            .tint({ r: 112, g: 66, b: 20 })
-    }
-
-    let outputFormat = initialMetadata.format || "jpeg"
-
-    if (remove_bg === true && !format) {
-        outputFormat = "png"
-    }
-
-    if (format) {
-        const f = format.toLowerCase()
-
-        if (["jpeg", "jpg", "png", "webp"].includes(f)) {
-            outputFormat = f === "jpg" ? "jpeg" : f
-        }
-    }
-
-    if (outputFormat === "jpeg") {
-        image = image.jpeg({ quality: 80 })
-    } else if (outputFormat === "png") {
-        image = image.png()
-    } else if (outputFormat === "webp") {
-        image = image.webp()
-    }
-
-    const finalBuffer = await image.toBuffer()
-
-    return { finalBuffer, outputFormat }
+interface TransformContext {
+    buffer: Buffer;
+    image?: sharp.Sharp;
+    transformations: any;
+    initialFormat?: string;
+    outputFormat: string;
 }
 
-/**
- * Builds a streaming Sharp transform pipeline for operations that don't require full-buffer
- * metadata pre-checks (`crop`) or external disk subprocesses (`remove_bg`).
- */
-export function createTransformStream(
-    transformations: any,
-    sourceContentType?: string,
-) {
-    const { resize, rotate, format, filters } = transformations || {};
-    let image = sharp();
+type TransformStep = (ctx: TransformContext) => Promise<TransformContext> | TransformContext;
 
-    if (rotate !== undefined) {
-        const angle = Number(rotate);
-        if (Number.isFinite(angle) && angle % 360 !== 0) {
-            image = image.rotate(angle);
+function resolveOutputFormat(transformations: any, fallbackFormat?: string): string {
+    const inferred = fallbackFormat?.replace(/^image\//i, "").toLowerCase();
+    let outputFormat =
+        inferred && ["jpeg", "jpg", "png", "webp"].includes(inferred)
+            ? inferred === "jpg"
+                ? "jpeg"
+                : inferred
+            : "jpeg";
+
+    if (transformations?.remove_bg === true && !transformations?.format) {
+        outputFormat = "png";
+    }
+
+    if (transformations?.format) {
+        const f = String(transformations.format).toLowerCase();
+        if (["jpeg", "jpg", "png", "webp"].includes(f)) {
+            outputFormat = f === "jpg" ? "jpeg" : f;
         }
     }
+
+    return outputFormat;
+}
+
+function applyCommonSharpOps(image: sharp.Sharp, transformations: any, outputFormat: string): sharp.Sharp {
+    const { resize, filters } = transformations || {};
 
     if (resize) {
         const width = resize.width !== undefined ? Number(resize.width) : undefined;
@@ -282,35 +152,137 @@ export function createTransformStream(
     }
 
     if (filters?.sepia === true) {
-        image = image
-            .modulate({ saturation: 0.5 })
-            .tint({ r: 112, g: 66, b: 20 });
+        image = image.modulate({ saturation: 0.5 }).tint({ r: 112, g: 66, b: 20 });
     }
 
-    const inferredFormat = sourceContentType?.replace(/^image\//i, "").toLowerCase();
-    let outputFormat =
-        inferredFormat && ["jpeg", "jpg", "png", "webp"].includes(inferredFormat)
-            ? inferredFormat === "jpg"
-                ? "jpeg"
-                : inferredFormat
-            : "jpeg";
+    const encode = FORMAT_ENCODERS[outputFormat] ?? FORMAT_ENCODERS.jpeg;
+    return encode(image);
+}
 
-    if (format) {
-        const f = String(format).toLowerCase();
-        if (["jpeg", "jpg", "png", "webp"].includes(f)) {
-            outputFormat = f === "jpg" ? "jpeg" : f;
+const rotateStep: TransformStep = async (ctx) => {
+    const rotate = ctx.transformations?.rotate;
+    if (rotate !== undefined) {
+        const angle = Number(rotate);
+        if (Number.isFinite(angle) && angle % 360 !== 0) {
+            ctx.buffer = await sharp(ctx.buffer)
+                .rotate(angle)
+                .png({ compressionLevel: 1 })
+                .toBuffer();
+        }
+    }
+    return ctx;
+};
+
+const removeBgStep: TransformStep = async (ctx) => {
+    if (ctx.transformations?.remove_bg !== true) return ctx;
+
+    const tmpDir = os.tmpdir();
+    const jobId = crypto.randomUUID();
+    const tmpInput = path.join(tmpDir, `rembg_in_${jobId}.png`);
+    const tmpOutput = path.join(tmpDir, `rembg_out_${jobId}.png`);
+    try {
+        await fs.promises.writeFile(tmpInput, ctx.buffer);
+        await rembgWorker.run(tmpInput, tmpOutput);
+        ctx.buffer = await fs.promises.readFile(tmpOutput);
+    } catch (err) {
+        throw new Error("Background removal failed: " + err);
+    } finally {
+        fs.promises.unlink(tmpInput).catch(() => {});
+        fs.promises.unlink(tmpOutput).catch(() => {});
+    }
+
+    if (!ctx.buffer || ctx.buffer.length === 0) {
+        throw new Error("Invalid image buffer");
+    }
+    return ctx;
+};
+
+const cropStep: TransformStep = async (ctx) => {
+    ctx.image = sharp(ctx.buffer);
+    const crop = ctx.transformations?.crop;
+    if (!crop) return ctx;
+
+    const orientedMetadata = await sharp(ctx.buffer).metadata();
+    const imgWidth = orientedMetadata.width ?? 0;
+    const imgHeight = orientedMetadata.height ?? 0;
+
+    const width = Number(crop.width);
+    const height = Number(crop.height);
+    const x = Number(crop.x);
+    const y = Number(crop.y);
+
+    if (
+        Number.isInteger(width) &&
+        Number.isInteger(height) &&
+        Number.isInteger(x) &&
+        Number.isInteger(y) &&
+        width > 0 &&
+        height > 0 &&
+        x >= 0 &&
+        y >= 0 &&
+        x + width <= imgWidth &&
+        y + height <= imgHeight
+    ) {
+        ctx.image = ctx.image.extract({ left: x, top: y, width, height });
+        return ctx;
+    }
+
+    throw new TransformValidationError(
+        `Invalid crop dimensions for image (${imgWidth}x${imgHeight})`,
+        "INVALID_CROP_DIMENSIONS",
+    );
+};
+
+const commonSharpStep: TransformStep = (ctx) => {
+    ctx.outputFormat = resolveOutputFormat(ctx.transformations, ctx.initialFormat);
+    ctx.image = applyCommonSharpOps(ctx.image ?? sharp(ctx.buffer), ctx.transformations, ctx.outputFormat);
+    return ctx;
+};
+
+const TRANSFORM_PIPELINE: TransformStep[] = [
+    rotateStep,
+    removeBgStep,
+    cropStep,
+    commonSharpStep,
+];
+
+export const applyTransformations = async (imageBuffer: Buffer, transformations: any) => {
+    const initialMetadata = await sharp(imageBuffer).metadata();
+    let ctx: TransformContext = {
+        buffer: imageBuffer,
+        transformations: transformations || {},
+        initialFormat: initialMetadata.format,
+        outputFormat: "jpeg",
+    };
+
+    for (const step of TRANSFORM_PIPELINE) {
+        ctx = await step(ctx);
+    }
+
+    const finalBuffer = await ctx.image!.toBuffer();
+    return { finalBuffer, outputFormat: ctx.outputFormat };
+}
+
+/**
+ * Builds a streaming Sharp transform pipeline for operations that don't require full-buffer
+ * metadata pre-checks (`crop`) or external disk subprocesses (`remove_bg`).
+ */
+export function createTransformStream(
+    transformations: any,
+    sourceContentType?: string,
+) {
+    let image = sharp();
+    const rotate = transformations?.rotate;
+    if (rotate !== undefined) {
+        const angle = Number(rotate);
+        if (Number.isFinite(angle) && angle % 360 !== 0) {
+            image = image.rotate(angle);
         }
     }
 
-    if (outputFormat === "jpeg") {
-        image = image.jpeg({ quality: 80 });
-    } else if (outputFormat === "png") {
-        image = image.png();
-    } else if (outputFormat === "webp") {
-        image = image.webp();
-    }
-
-    return { transformStream: image, outputFormat };
+    const outputFormat = resolveOutputFormat(transformations, sourceContentType);
+    const transformStream = applyCommonSharpOps(image, transformations, outputFormat);
+    return { transformStream, outputFormat };
 }
 
 function toNormalizedNumber(value: unknown): number | null {

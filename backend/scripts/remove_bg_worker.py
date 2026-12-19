@@ -4,7 +4,7 @@ from PIL import Image
 from rembg import new_session, remove
 
 # Load the ONNX segmentation model once at worker startup.
-session = new_session()
+session = new_session("u2net")
 
 for line in sys.stdin:
     line = line.strip()
