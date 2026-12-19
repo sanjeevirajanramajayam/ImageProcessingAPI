@@ -705,6 +705,21 @@ export const transformImage = async (req: Request, res: Response) => {
 
     if (typeof url === "string" && url.startsWith("__ASYNC_JOB__:")) {
       const jobId = url.slice("__ASYNC_JOB__:".length);
+      const accept = String(req.headers.accept || "");
+      const wantsImagePlaceholder =
+        req.query.placeholder === "true" ||
+        (accept.includes("image/") && !accept.includes("application/json"));
+
+      if (wantsImagePlaceholder) {
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300"><rect width="100%" height="100%" fill="#f3f4f6"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" font-family="sans-serif" font-size="16" fill="#6b7280">Processing image...</text></svg>`;
+        res.set({
+          "Content-Type": "image/svg+xml",
+          "Cache-Control": "no-store",
+          "Retry-After": "3",
+        });
+        return res.status(202).send(svg);
+      }
+
       return res.status(202).json({
         jobId,
         status: "processing",
