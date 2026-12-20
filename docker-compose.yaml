@@ -45,7 +45,6 @@ services:
       DB_NAME: ${DB_NAME:-imageprocessing}
       DATABASE_URL: mysql://${DB_USER:-root}:${DB_PASSWORD:-1234}@db:3306/${DB_NAME:-imageprocessing}
       REDIS_URL: redis://redis:6379
-      QUEUE_REDIS_URL: redis://redis-queue:6379
       S3_ENDPOINT: http://minio:9000
       PUBLIC_S3_ENDPOINT: http://localhost:9000
       BUCKET_NAME: ${BUCKET_NAME:-z-image-processing-storage}
@@ -61,8 +60,6 @@ services:
         condition: service_started
       redis:
         condition: service_started
-      redis-queue:
-        condition: service_started
 
   worker:
     build:
@@ -76,7 +73,6 @@ services:
     environment:
       NODE_ENV: production
       REDIS_URL: redis://redis:6379
-      QUEUE_REDIS_URL: redis://redis-queue:6379
       S3_ENDPOINT: http://minio:9000
       PUBLIC_S3_ENDPOINT: http://localhost:9000
       BUCKET_NAME: ${BUCKET_NAME:-z-image-processing-storage}
@@ -85,8 +81,6 @@ services:
       MINIO_REGION: ${MINIO_REGION:-us-east-1}
     depends_on:
       redis:
-        condition: service_started
-      redis-queue:
         condition: service_started
       minio:
         condition: service_started
@@ -126,13 +120,6 @@ services:
     container_name: redis
     ports:
       - "6379:6379"
-
-  redis-queue:
-    image: redis:8.6.2-alpine
-    container_name: redis-queue
-    command: redis-server --maxmemory-policy noeviction
-    ports:
-      - "6380:6379"
 
 volumes:
   mysql_vol:
